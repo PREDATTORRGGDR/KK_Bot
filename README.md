@@ -59,7 +59,13 @@ docker compose up -d --build
 docker compose logs -f keykey
 ```
 
-Данные лежат рядом: `./data` (база), `./media`, `./logs`. Лимит памяти контейнера 256 МБ.
+Данные лежат в Docker volume `keykey-data` (база, бэкапы), `keykey-media`, `keykey-logs`.
+Лимит контейнера 192 МБ / 0.5 CPU, healthcheck по файлу `data/heartbeat` (обновляется раз в минуту).
+
+```bash
+docker compose ps                                  # статус и health
+docker compose exec keykey tail -n 50 logs/keykey.log
+```
 
 ### systemd (`keykey.service`)
 

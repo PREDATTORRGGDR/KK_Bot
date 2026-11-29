@@ -100,6 +100,13 @@ async def main() -> None:
     scheduler.every("mode_watch", 60, mode_watcher(svc))
     scheduler.every("cleanup", 6 * 3600, svc.archive.cleanup)
 
+    heartbeat = config.db_path.parent / "heartbeat"
+
+    async def beat() -> None:  # for the Docker healthcheck
+        heartbeat.touch()
+
+    scheduler.every("heartbeat", 60, beat)
+
     async def digest_times() -> list[str]:
         return svc.prefs.digest_times
 
