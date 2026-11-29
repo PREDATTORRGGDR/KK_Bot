@@ -60,7 +60,7 @@ docker compose logs -f keykey
 ```
 
 Данные лежат в Docker volume `keykey-data` (база, бэкапы), `keykey-media`, `keykey-logs`.
-Лимит контейнера 192 МБ / 0.5 CPU, healthcheck по файлу `data/heartbeat` (обновляется раз в минуту).
+Лимит контейнера 256 МБ / 0.5 CPU, healthcheck по файлу `data/heartbeat` (обновляется раз в минуту).
 
 ```bash
 docker compose ps                                  # статус и health
