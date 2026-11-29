@@ -109,5 +109,6 @@ async def export_pick(svc: Services) -> Screen:
 
 async def settings(svc: Services) -> Screen:
     p = svc.prefs
-    return (T.settings_screen(p.digest_times, p.unanswered_hours, p.cache_days, p.max_spam, p.tz, p.notify_edits),
+    return (T.settings_screen(p.digest_times, p.unanswered_hours, p.cache_days, p.max_spam, p.spam_delay, p.tz,
+                              p.notify_edits),
             K.settings(p.notify_edits))

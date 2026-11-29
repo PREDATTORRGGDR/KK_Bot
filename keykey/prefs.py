@@ -70,6 +70,11 @@ class Prefs:
         return int(self._v.get("max_spam", self.config.max_spam))
 
     @property
+    def spam_delay(self) -> float:
+        """Pause between .спам copies, seconds."""
+        return float(self._v.get("spam_delay", "0.5"))
+
+    @property
     def unanswered_hours(self) -> float:
         return float(self._v.get("unanswered_hours", "3"))
 
@@ -104,6 +109,9 @@ class Prefs:
 
     async def set_max_spam(self, value: int) -> None:
         await self._set("max_spam", str(value))
+
+    async def set_spam_delay(self, seconds: float) -> None:
+        await self._set("spam_delay", f"{seconds:g}")
 
     async def set_unanswered_hours(self, hours: float) -> None:
         await self._set("unanswered_hours", f"{hours:g}")

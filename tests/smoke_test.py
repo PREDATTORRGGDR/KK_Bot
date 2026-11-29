@@ -12,7 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 work = Path(tempfile.mkdtemp(prefix="keykey_smoke2_"))
 os.chdir(work)
-os.environ.update(BOT_TOKEN="123456:TESTTOKEN", OWNER_ID="1000", TZ="Europe/Kiev", MAX_SPAM="30")
+os.environ.update(BOT_TOKEN="123456:TESTTOKEN", OWNER_ID="1000", TZ="Europe/Kiev")
 
 from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
@@ -279,19 +279,71 @@ async def main():
     assert "mute" not in await svc.contacts.tags(CLIENT)
     ok("A2) .сброс removes mute")
 
-    # 3) spam
+    # 3) spam: no limit by default, pause from settings or inline, .стоп
+    def spam_to_chat(start):
+        return [c for c in session.of(SendMessage, start) if c.chat_id == CLIENT]
+
+    async def wait_spam(timeout=10.0):
+        for _ in range(int(timeout * 20)):
+            if not svc.fun.spam_running(CLIENT):
+                return
+            await asyncio.sleep(0.05)
+        raise AssertionError("spam did not finish")
+
+    assert svc.prefs.max_spam == 0
     n = len(session.calls)
     await feed(business_message=bmsg(70, OWNER, ".спам 3 тест"))
-    to_chat = [c for c in session.of(SendMessage, n) if c.chat_id == CLIENT]
+    assert any("Спам запущен: 3 шт., пауза 0.5 с" in t for t in texts_sent(n)), texts_sent(n)
+    await wait_spam()
+    to_chat = spam_to_chat(n)
     assert len(to_chat) == 3 and all(c.text == "тест" and c.business_connection_id == "bc1" for c in to_chat)
+    assert "Отправлено 3 шт." in texts_sent(n)[-1], texts_sent(n)
     assert session.of(DeleteBusinessMessages, n)[-1].message_ids == [70]
     assert await db.fetchval("SELECT COUNT(*) FROM messages WHERE via_bot = 1 AND text = 'тест'") == 3
-    for bad in (".спам 999 тест", ".спам тест", ".spam 0 x"):
+
+    n = len(session.calls)  # inline pause 0 and big count (no limit) + .стоп
+    loop = asyncio.get_running_loop(); t0 = loop.time()
+    await feed(business_message=bmsg(71, OWNER, ".спам 5 0с быстро"))
+    await wait_spam()
+    assert len(spam_to_chat(n)) == 5 and loop.time() - t0 < 2, "inline pause 0 not applied"
+    await svc.prefs.set_spam_delay(0.2)
+    n = len(session.calls)
+    await feed(business_message=bmsg(72, OWNER, ".спам 999 долго"))
+    await asyncio.sleep(0.5)
+    await feed(business_message=bmsg(73, OWNER, ".спам 2 второй"))
+    assert "уже идёт спам" in texts_sent(n)[-1], texts_sent(n)
+    await feed(business_message=bmsg(74, OWNER, ".стоп"))
+    await wait_spam(3)
+    sent = len([c for c in spam_to_chat(n) if c.text == "долго"])
+    assert 1 <= sent < 20, sent
+    assert any("Спам остановлен: отправлено" in t for t in texts_sent(n)), texts_sent(n)
+    n = len(session.calls)
+    await feed(business_message=bmsg(75, OWNER, ".стоп"))
+    assert "Спам не идёт" in texts_sent(n)[-1]
+
+    await svc.prefs.set_max_spam(10)
+    for bad in (".спам 11 тест", ".спам тест", ".spam 0 x", ".спам 3 5000с x"):
         n = len(session.calls)
         await feed(business_message=bmsg(next(uid), OWNER, bad))
-        assert not [c for c in session.of(SendMessage, n) if c.chat_id == CLIENT], bad
+        await asyncio.sleep(0.1)
+        assert not spam_to_chat(n), bad
         assert "Формат" in texts_sent(n)[-1], (bad, texts_sent(n))
-    ok("3) «.спам 3 тест» -> exactly 3 copies, archived as outgoing; 999 / no count / 0 -> hint, chat untouched")
+    await svc.prefs.set_max_spam(0)
+    await svc.prefs.set_spam_delay(0.5)
+    ok("3) .спам: 3 copies; 0с inline pause; 999 with no limit stopped by .стоп; busy guard; limit 10 / bad input -> hint")
+
+    # settings: spam pause and limit 0 via menu
+    await press("set_in", "spam_delay")
+    await feed(message=om("2,5"))
+    await press("save")
+    assert svc.prefs.spam_delay == 2.5
+    await press("set_in", "spam")
+    await feed(message=om("0"))
+    await press("save")
+    assert svc.prefs.max_spam == 0
+    assert "без лимита" in session.of(EditMessageText)[-1].text and "2.5 с" in session.of(EditMessageText)[-1].text
+    await svc.prefs.set_spam_delay(0.5)
+    ok("⚙️ settings: spam pause 2,5 -> 2.5 s, limit 0 -> «без лимита»")
 
     # unknown command + ordinary dot text
     n = len(session.calls)

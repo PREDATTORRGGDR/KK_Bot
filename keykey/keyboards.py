@@ -176,7 +176,8 @@ def settings(notify_edits: bool) -> InlineKeyboardMarkup:
     B = T.BTN
     return kb(
         [b(B["set_digest"], "set_in", "digest"), b(B["set_cache"], "set_in", "cache")],
-        [b(B["set_spam"], "set_in", "spam"), b(B["set_tz"], "set_in", "tz")],
+        [b(B["set_spam"], "set_in", "spam"), b(B["set_spam_delay"], "set_in", "spam_delay")],
+        [b(B["set_tz"], "set_in", "tz")],
         [b(B["un_minus"], "un_h", "-1"), b(B["un_plus"], "un_h", "+1")],
         [b(B["edits_on"] if notify_edits else B["edits_off"], "edits")],
         [back("menu")],

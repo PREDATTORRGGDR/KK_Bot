@@ -15,7 +15,7 @@ from keykey import texts as T
 from keykey.container import Services
 from keykey.services.connections import ConnectionInfo
 from keykey.services.contacts import normalize_tag
-from keykey.services.fun import TYPING_MAX, VANISH_MAX, VANISH_MIN
+from keykey.services.fun import SPAM_DELAY_MAX, TYPING_MAX, VANISH_MAX, VANISH_MIN
 from keykey.tags import TAG_REGISTRY
 from keykey.utils import notify_owner
 
@@ -32,6 +32,7 @@ ACTIONS: dict[str, str] = {
     "карточка": "card", "card": "card",
     "сброс": "reset", "reset": "reset",
     "спам": "spam", "spam": "spam",
+    "стоп": "stop", "stop": "stop",
     "печатает": "typing", "typing": "typing",
     "исчез": "vanish", "vanish": "vanish",
     "кубик": "dice", "dice": "dice",
@@ -107,15 +108,51 @@ async def _reset(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -
     return await reset_contact(svc, chat_id)
 
 
-async def _spam(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> str:
-    limit = svc.prefs.max_spam
+_PAUSE_RE = re.compile(r"^(\d+(?:[.,]\d+)?)\s*(?:с|сек|s|sec)\s+(.+)$", re.S | re.I)
+
+
+def parse_spam(args: str, limit: int, default_delay: float) -> tuple[int, float, str] | None:
+    """'5 привет' | '5 2с привет' -> (count, delay, text). limit 0 = no limit."""
     parts = args.split(maxsplit=1)
-    if len(parts) < 2 or not parts[0].isdigit() or not 1 <= int(parts[0]) <= limit or not parts[1].strip():
-        return T.spam_hint(limit)
-    count = int(parts[0])
+    if len(parts) < 2 or not parts[0].isdigit():
+        return None
+    count, rest, delay = int(parts[0]), parts[1].strip(), default_delay
+    if count < 1 or (limit and count > limit):
+        return None
+    m = _PAUSE_RE.match(rest)
+    if m:
+        delay = float(m.group(1).replace(",", "."))
+        rest = m.group(2).strip()
+        if delay > SPAM_DELAY_MAX:
+            return None
+    return (count, delay, rest) if rest else None
+
+
+async def _spam(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> str:
+    parsed = parse_spam(args, svc.prefs.max_spam, svc.prefs.spam_delay)
+    if parsed is None:
+        return T.spam_hint(svc.prefs.max_spam, svc.prefs.spam_delay)
+    if svc.fun.spam_running(chat_id):
+        return T.spam_busy()
+    count, delay, text = parsed
     name = (await svc.contacts.get(chat_id)).name
-    sent = await svc.fun.spam(conn, chat_id, count, parts[1])
-    return T.spam_done(sent, name) if sent == count else T.spam_partial(sent, count, name)
+
+    async def done(sent: int, total: int, stopped: bool) -> None:
+        if stopped:
+            msg = T.spam_stopped(sent, total, name)
+        elif sent == total:
+            msg = T.spam_done(sent, name)
+        else:
+            msg = T.spam_partial(sent, total, name)
+        await notify_owner(svc.bot, svc.config, msg)
+
+    svc.fun.start_spam(conn, chat_id, count, text, delay, done)
+    return T.spam_started(count, delay, name)
+
+
+async def _stop(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> str:
+    name = (await svc.contacts.get(chat_id)).name
+    return T.stop_ok(name) if svc.fun.stop_spam(chat_id) else T.stop_none(name)
 
 
 async def _typing(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> str:
@@ -147,7 +184,7 @@ async def _coin(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) ->
 
 HANDLERS: dict[str, Handler] = {
     "note": _note, "tag": _tag, "untag": _untag, "card": _card, "reset": _reset,
-    "spam": _spam, "typing": _typing, "vanish": _vanish, "dice": _dice, "coin": _coin,
+    "spam": _spam, "stop": _stop, "typing": _typing, "vanish": _vanish, "dice": _dice, "coin": _coin,
 }
 
 

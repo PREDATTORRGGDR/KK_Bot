@@ -18,7 +18,7 @@ class Config(BaseSettings):
     owner_id: int
     cache_days: int = 30
     tz: str = "Europe/Kiev"
-    max_spam: int = 30
+    max_spam: int = 0  # 0 = no limit
 
     db_path: Path = Path("data/keykey.db")
     media_dir: Path = Path("media")

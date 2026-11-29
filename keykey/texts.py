@@ -100,7 +100,7 @@ BTN = {
     "backup_now": "💾 Сделать бэкап сейчас", "export": "📤 Экспорт чата",
     "backup_auto_on": "Автобэкап: вкл ✅", "backup_auto_off": "Автобэкап: выкл ❌", "backup_time": "🕓 Время автобэкапа",
     "save": "✅ Сохранить", "cancel": "‹ Отмена",
-    "set_digest": "📥 Время дайджестов", "set_cache": "🗄 Хранение архива", "set_spam": "💬 Лимит .спам",
+    "set_digest": "📥 Время дайджестов", "set_cache": "🗄 Хранение архива", "set_spam": "💬 Лимит .спам", "set_spam_delay": "⏱ Пауза .спам",
     "set_tz": "🌍 Часовой пояс", "un_minus": "Порог −1 ч", "un_plus": "Порог +1 ч",
     "edits_on": "Уведомления об изменениях: вкл ✅", "edits_off": "Уведомления об изменениях: выкл ❌",
     "help_contacts": "🔇 Контакты", "help_fun": "🎮 Фишки", "help_modes": "🌓 Режимы", "help_account": "📊 Учёт",
@@ -171,7 +171,9 @@ HELP_BLOCKS: dict[str, tuple[str, str, list[tuple[str, str, str]]]] = {
         (".сброс / .reset", "убрать все теги, мут и заметки", ".сброс"),
     ]),
     "fun": ("🎮", "Фишки", [
-        (".спам / .spam", "N копий текста в чат", ".спам 5 привет"),
+        (".спам / .spam", "N копий текста в чат, без лимита; пауза из настроек", ".спам 5 привет"),
+        (".спам N Xс", "своя пауза между копиями (секунды)", ".спам 20 2с привет"),
+        (".стоп / .stop", "остановить идущий спам в этом чате", ".стоп"),
         (".печатает / .typing", "«печатает…» N секунд (до 60)", ".печатает 10"),
         (".исчез / .vanish", "сообщение, которое удалится через N секунд", ".исчез 30 секрет"),
         (".кубик / .dice", "бросить кубик", ".кубик"),
@@ -330,8 +332,33 @@ def spam_partial(sent: int, count: int, name: str) -> str:
     return warn(f"Отправлено {sent} из {count} · {name}. Telegram остановил отправку")
 
 
-def spam_hint(max_spam: int) -> str:
-    return err(f"Формат: <code>.спам &lt;1–{max_spam}&gt; &lt;текст&gt;</code>\nПример: <code>.спам 5 привет</code>")
+def spam_hint(max_spam: int, delay: float) -> str:
+    count = f"1–{max_spam}" if max_spam else "количество"
+    return err(
+        f"Формат: <code>.спам &lt;{count}&gt; [пауза с] &lt;текст&gt;</code>\n"
+        f"Пример: <code>.спам 5 привет</code> (пауза {delay:g} с) или <code>.спам 5 2с привет</code>\n"
+        "Остановить: <code>.стоп</code>"
+    )
+
+
+def spam_started(count: int, delay: float, name: str) -> str:
+    return ok(f"Спам запущен: {count} шт., пауза {delay:g} с · {name}\nОстановить: <code>.стоп</code> в этом чате")
+
+
+def spam_stopped(sent: int, count: int, name: str) -> str:
+    return ok(f"Спам остановлен: отправлено {sent} из {count} · {name}")
+
+
+def spam_busy() -> str:
+    return warn("В этом чате уже идёт спам. Остановить: <code>.стоп</code>")
+
+
+def stop_ok(name: str) -> str:
+    return ok(f"Останавливаю спам · {name}")
+
+
+def stop_none(name: str) -> str:
+    return warn(f"Спам не идёт · {name}")
 
 
 def typing_done(seconds: int, name: str) -> str:
@@ -764,13 +791,14 @@ def backup_time_set(hm: str) -> str:
 # ───────────────────────── settings ─────────────────────────
 
 def settings_screen(digest_times: Sequence[str], unanswered_hours: float, cache_days: int, max_spam: int,
-                    tz: str, notify_edits: bool) -> str:
+                    spam_delay: float, tz: str, notify_edits: bool) -> str:
     return (
         f"{head('⚙️', 'Настройки')}\n\n"
         f"📥 Дайджесты: <b>{', '.join(digest_times) or 'выкл'}</b>\n"
         f"⏳ Порог неотвеченных: <b>{unanswered_hours:g} ч</b>\n"
         f"🗄 Хранение архива: <b>{cache_days} дн</b> (кроме вип и keep)\n"
-        f"💬 Лимит .спам: <b>{max_spam}</b>\n"
+        f"💬 Лимит .спам: <b>{max_spam or 'без лимита'}</b>\n"
+        f"⏱ Пауза .спам: <b>{spam_delay:g} с</b>\n"
         f"🌍 Часовой пояс: <b>{esc(tz)}</b>\n"
         f"✏️ Уведомления об изменениях: {on_off(notify_edits)}"
     )
@@ -779,7 +807,10 @@ def settings_screen(digest_times: Sequence[str], unanswered_hours: float, cache_
 SETTING_PROMPTS = {
     "digest": ("📥", "Время дайджестов", "Пришли время через запятую.\nПример: <code>09:00, 21:00</code>"),
     "cache": ("🗄", "Хранение архива", "Сколько дней хранить архив и медиа? От 1 до 3650.\nПример: <code>30</code>"),
-    "spam": ("💬", "Лимит .спам", "Максимум копий в одной команде .спам. От 1 до 200.\nПример: <code>30</code>"),
+    "spam": ("💬", "Лимит .спам", "Максимум копий в одной команде .спам.\n<code>0</code> = без лимита.\n"
+                                  "Пример: <code>0</code> или <code>100</code>"),
+    "spam_delay": ("⏱", "Пауза .спам", "Пауза между копиями в секундах, от 0 до 3600.\n"
+                                       "Меньше 1 с Telegram может притормаживать.\nПример: <code>0.5</code> или <code>2</code>"),
     "tz": ("🌍", "Часовой пояс", "Пришли зону IANA.\nПример: <code>Europe/Kiev</code>, <code>Europe/Warsaw</code>"),
 }
 

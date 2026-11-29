@@ -410,6 +410,8 @@ async def apply_setting(svc: Services, key: str, value: str) -> None:
         await svc.prefs.set_cache_days(int(value))
     elif key == "spam":
         await svc.prefs.set_max_spam(int(value))
+    elif key == "spam_delay":
+        await svc.prefs.set_spam_delay(float(value))
     elif key == "tz":
         await svc.prefs.set_tz(value)
 
@@ -423,7 +425,13 @@ def validate_setting(key: str, raw: str) -> str | None:
     if key == "cache":
         return raw if raw.isdigit() and 1 <= int(raw) <= 3650 else None
     if key == "spam":
-        return raw if raw.isdigit() and 1 <= int(raw) <= 200 else None
+        return raw if raw.isdigit() and int(raw) <= 1_000_000 else None
+    if key == "spam_delay":
+        try:
+            value = float(raw.replace(",", ".").rstrip("сs").strip())
+        except ValueError:
+            return None
+        return f"{value:g}" if 0 <= value <= 3600 else None
     if key == "tz":
         return raw if valid_tz(raw) else None
     return None

@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import secrets
-from typing import Any, Coroutine
+from typing import Any, Awaitable, Callable, Coroutine
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramRetryAfter
@@ -17,7 +17,9 @@ from keykey.utils import now_ts
 
 logger = logging.getLogger("keykey.fun")
 
-SPAM_PAUSE = 0.5
+SpamDone = Callable[[int, int, bool], Awaitable[None]]
+
+SPAM_DELAY_MAX = 3600
 TYPING_MAX = 60
 TYPING_REPEAT = 4
 VANISH_MIN, VANISH_MAX = 3, 3600
@@ -30,8 +32,9 @@ class FunService:
         self.archive = archive
         self.connections = connections
         self._tasks: set[asyncio.Task[Any]] = set()
+        self._spam: dict[int, asyncio.Task[Any]] = {}
 
-    def spawn(self, coro: Coroutine[Any, Any, Any], name: str) -> None:
+    def spawn(self, coro: Coroutine[Any, Any, Any], name: str) -> asyncio.Task[Any]:
         """Background task with a strong reference and error logging."""
         async def runner() -> None:
             try:
@@ -44,6 +47,7 @@ class FunService:
         task = asyncio.create_task(runner(), name=f"keykey:{name}")
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return task
 
     async def _send(self, conn: ConnectionInfo, chat_id: int, text: str) -> Message:
         sent = await self.bot.send_message(chat_id, text, business_connection_id=conn.id, parse_mode=None)
@@ -53,25 +57,50 @@ class FunService:
             logger.exception("Cannot archive bot message")
         return sent
 
-    async def spam(self, conn: ConnectionInfo, chat_id: int, count: int, text: str) -> int:
-        """Send `count` copies; returns how many were sent."""
-        sent = 0
-        for i in range(count):
-            for attempt in range(3):
-                try:
-                    await self._send(conn, chat_id, text)
-                    sent += 1
+    # ---------- .спам (background, one per chat, stoppable with .стоп) ----------
+
+    def spam_running(self, chat_id: int) -> bool:
+        task = self._spam.get(chat_id)
+        return task is not None and not task.done()
+
+    def start_spam(self, conn: ConnectionInfo, chat_id: int, count: int, text: str, delay: float,
+                   on_done: SpamDone) -> None:
+        """Send `count` copies with `delay` s between them in background; on_done(sent, count, stopped)."""
+        self._spam[chat_id] = self.spawn(self._spam_run(conn, chat_id, count, text, delay, on_done), "spam")
+
+    def stop_spam(self, chat_id: int) -> bool:
+        task = self._spam.get(chat_id)
+        if task is None or task.done():
+            return False
+        task.cancel()
+        return True
+
+    async def _spam_run(self, conn: ConnectionInfo, chat_id: int, count: int, text: str, delay: float,
+                        on_done: SpamDone) -> None:
+        sent, stopped = 0, False
+        try:
+            for i in range(count):
+                for _attempt in range(3):
+                    try:
+                        await self._send(conn, chat_id, text)
+                        sent += 1
+                        break
+                    except TelegramRetryAfter as exc:  # middleware already retried; wait once more
+                        await asyncio.sleep(exc.retry_after + 1)
+                else:
                     break
-                except TelegramRetryAfter as exc:  # middleware already retried; wait once more
-                    await asyncio.sleep(exc.retry_after + 1)
-                except Exception:
-                    logger.exception("spam copy %s/%s failed", i + 1, count)
-                    return sent
-            else:
-                return sent
-            if i < count - 1:
-                await asyncio.sleep(SPAM_PAUSE)
-        return sent
+                if i < count - 1 and delay > 0:
+                    await asyncio.sleep(delay)
+        except asyncio.CancelledError:
+            stopped = True
+        except Exception:
+            logger.exception("spam stopped by error after %s/%s", sent, count)
+        finally:
+            self._spam.pop(chat_id, None)
+        try:
+            await on_done(sent, count, stopped)
+        except Exception:
+            logger.exception("spam on_done failed")
 
     async def typing(self, conn: ConnectionInfo, chat_id: int, seconds: int) -> None:
         """Show «печатает…» for `seconds` (≤60), refreshing every 4 s, in background."""
