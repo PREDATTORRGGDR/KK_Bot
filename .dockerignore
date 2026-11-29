@@ -1,0 +1,12 @@
+.git
+.env
+*.env
+токен*.txt
+VPS.md
+data/
+media/
+logs/
+backups/
+__pycache__/
+.venv/
+*.png

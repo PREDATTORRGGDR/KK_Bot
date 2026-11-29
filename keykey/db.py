@@ -1,0 +1,198 @@
+"""SQLite access layer (aiosqlite, no ORM) with schema_version migrations."""
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Any, Iterable
+
+import aiosqlite
+
+logger = logging.getLogger("keykey.db")
+
+# Each item is one migration. Never edit an applied migration: append a new one.
+MIGRATIONS: list[str] = [
+    # v1: core, archive (module 1), autoreply (module 3), tag tables used by the registry.
+    """
+    CREATE TABLE settings (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );
+
+    CREATE TABLE business_connections (
+        id           TEXT PRIMARY KEY,
+        user_id      INTEGER NOT NULL,
+        user_chat_id INTEGER,
+        can_reply    INTEGER NOT NULL DEFAULT 0,
+        can_delete   INTEGER NOT NULL DEFAULT 0,
+        is_enabled   INTEGER NOT NULL DEFAULT 1,
+        updated_at   INTEGER NOT NULL
+    );
+
+    CREATE TABLE contacts (
+        user_id    INTEGER PRIMARY KEY,
+        first_name TEXT,
+        last_name  TEXT,
+        username   TEXT,
+        is_bot     INTEGER NOT NULL DEFAULT 0,
+        first_seen INTEGER,
+        last_seen  INTEGER
+    );
+    CREATE INDEX idx_contacts_username ON contacts(username COLLATE NOCASE);
+
+    CREATE TABLE messages (
+        id             INTEGER PRIMARY KEY AUTOINCREMENT,
+        connection_id  TEXT,
+        chat_id        INTEGER NOT NULL,
+        message_id     INTEGER NOT NULL,
+        sender_id      INTEGER,
+        is_outgoing    INTEGER NOT NULL DEFAULT 0,
+        msg_type       TEXT NOT NULL,
+        text           TEXT,
+        file_id        TEXT,
+        file_unique_id TEXT,
+        media_path     TEXT,
+        date           INTEGER NOT NULL,
+        edited_at      INTEGER,
+        deleted_at     INTEGER,
+        UNIQUE (chat_id, message_id)
+    );
+    CREATE INDEX idx_messages_chat_date ON messages(chat_id, date);
+    CREATE INDEX idx_messages_date ON messages(date);
+
+    CREATE TABLE message_edits (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        chat_id    INTEGER NOT NULL,
+        message_id INTEGER NOT NULL,
+        old_text   TEXT,
+        new_text   TEXT,
+        edited_at  INTEGER NOT NULL
+    );
+    CREATE INDEX idx_edits_msg ON message_edits(chat_id, message_id);
+
+    CREATE TABLE events (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind       TEXT NOT NULL,
+        chat_id    INTEGER,
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX idx_events_kind_date ON events(kind, created_at);
+
+    CREATE TABLE tags (
+        id   INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE
+    );
+    CREATE TABLE contact_tags (
+        user_id    INTEGER NOT NULL,
+        tag_id     INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (user_id, tag_id)
+    );
+    CREATE TABLE notes (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id    INTEGER NOT NULL,
+        text       TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX idx_notes_user ON notes(user_id);
+
+    CREATE TABLE autoreply_modes (
+        mode    TEXT PRIMARY KEY,
+        text    TEXT NOT NULL DEFAULT '',
+        enabled INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE autoreply_log (
+        chat_id      INTEGER PRIMARY KEY,
+        last_sent_at INTEGER NOT NULL
+    );
+    CREATE TABLE blacklist (
+        user_id    INTEGER PRIMARY KEY,
+        created_at INTEGER NOT NULL
+    );
+    CREATE TABLE mode_schedule (
+        id       INTEGER PRIMARY KEY AUTOINCREMENT,
+        mode     TEXT NOT NULL,
+        start_hm TEXT NOT NULL,
+        end_hm   TEXT NOT NULL
+    );
+
+    INSERT INTO autoreply_modes (mode, text, enabled) VALUES
+        ('work',  'Здравствуйте! Сейчас я работаю и не могу ответить сразу. Напишу, как только освобожусь.', 1),
+        ('sleep', 'Здравствуйте! Я сейчас сплю. Отвечу утром.', 1),
+        ('busy',  'Здравствуйте! Я сейчас занят. Отвечу чуть позже.', 1),
+        ('off',   '', 0);
+    """,
+]
+
+
+class Database:
+    """Thin async wrapper around one aiosqlite connection."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._conn: aiosqlite.Connection | None = None
+
+    @property
+    def conn(self) -> aiosqlite.Connection:
+        if self._conn is None:
+            raise RuntimeError("Database is not connected")
+        return self._conn
+
+    async def connect(self) -> None:
+        """Open the DB file and apply pending migrations."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = await aiosqlite.connect(self.path)
+        self._conn.row_factory = aiosqlite.Row
+        await self._conn.execute("PRAGMA journal_mode=WAL")
+        await self._conn.execute("PRAGMA foreign_keys=ON")
+        await self._conn.execute("PRAGMA busy_timeout=5000")
+        await self._migrate()
+
+    async def close(self) -> None:
+        if self._conn is not None:
+            await self._conn.close()
+            self._conn = None
+
+    async def _migrate(self) -> None:
+        await self.conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
+        async with self.conn.execute("SELECT COALESCE(MAX(version), 0) FROM schema_version") as cur:
+            row = await cur.fetchone()
+        current = int(row[0]) if row else 0
+        for version, sql in enumerate(MIGRATIONS, start=1):
+            if version <= current:
+                continue
+            logger.info("Applying DB migration v%s", version)
+            await self.conn.executescript(f"BEGIN;\n{sql}\nINSERT INTO schema_version (version) VALUES ({version});\nCOMMIT;")
+        await self.conn.commit()
+
+    async def execute(self, sql: str, params: Iterable[Any] = ()) -> int:
+        """Run a write statement, commit, return lastrowid (or rowcount for UPDATE/DELETE)."""
+        async with self.conn.execute(sql, tuple(params)) as cur:
+            result = cur.lastrowid if sql.lstrip().upper().startswith("INSERT") else cur.rowcount
+        await self.conn.commit()
+        return int(result or 0)
+
+    async def fetchone(self, sql: str, params: Iterable[Any] = ()) -> aiosqlite.Row | None:
+        async with self.conn.execute(sql, tuple(params)) as cur:
+            return await cur.fetchone()
+
+    async def fetchall(self, sql: str, params: Iterable[Any] = ()) -> list[aiosqlite.Row]:
+        async with self.conn.execute(sql, tuple(params)) as cur:
+            return list(await cur.fetchall())
+
+    async def fetchval(self, sql: str, params: Iterable[Any] = (), default: Any = None) -> Any:
+        row = await self.fetchone(sql, params)
+        return row[0] if row is not None and row[0] is not None else default
+
+    async def get_setting(self, key: str, default: str | None = None) -> str | None:
+        return await self.fetchval("SELECT value FROM settings WHERE key = ?", (key,), default)
+
+    async def set_setting(self, key: str, value: str) -> None:
+        await self.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+
+    async def log_event(self, kind: str, chat_id: int | None, ts: int) -> None:
+        """Counter for stats: deleted / edited / autoreply."""
+        await self.execute("INSERT INTO events (kind, chat_id, created_at) VALUES (?, ?, ?)", (kind, chat_id, ts))

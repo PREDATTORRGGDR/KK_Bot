@@ -1,0 +1,17 @@
+services:
+  keykey:
+    build: .
+    image: keykey:latest
+    container_name: keykey
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./data:/app/data
+      - ./media:/app/media
+      - ./logs:/app/logs
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

@@ -1,0 +1,21 @@
+[Unit]
+Description=keykey - personal Telegram Business bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=keykey
+Group=keykey
+WorkingDirectory=/opt/keykey
+ExecStart=/opt/keykey/.venv/bin/python -m keykey.main
+Restart=always
+RestartSec=5
+# .env is read by the app from WorkingDirectory
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target
