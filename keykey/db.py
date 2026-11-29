@@ -121,14 +121,54 @@ MIGRATIONS: list[str] = [
         ('busy',  'Здравствуйте! Я сейчас занят. Отвечу чуть позже.', 1),
         ('off',   '', 0);
     """,
+    # v2: tag spam -> quiet, old mute (no pushes) -> quiet; new mute = purge; bot deletions; vanish queue.
+    """
+    ALTER TABLE messages ADD COLUMN deleted_by_bot INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE messages ADD COLUMN via_bot INTEGER NOT NULL DEFAULT 0;
+    CREATE INDEX idx_messages_sender ON messages(sender_id);
+
+    ALTER TABLE business_connections ADD COLUMN can_delete_all INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE business_connections ADD COLUMN can_delete_sent INTEGER NOT NULL DEFAULT 0;
+
+    CREATE TABLE bot_deleted (
+        chat_id    INTEGER NOT NULL,
+        message_id INTEGER NOT NULL,
+        reason     TEXT NOT NULL DEFAULT 'command',
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, message_id)
+    );
+    CREATE INDEX idx_bot_deleted_reason ON bot_deleted(reason, created_at);
+
+    CREATE TABLE pending_deletes (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        connection_id TEXT NOT NULL,
+        chat_id       INTEGER NOT NULL,
+        message_id    INTEGER NOT NULL,
+        delete_at     INTEGER NOT NULL
+    );
+
+    INSERT OR IGNORE INTO tags (name) VALUES ('quiet');
+    INSERT OR IGNORE INTO contact_tags (user_id, tag_id, created_at)
+        SELECT ct.user_id, (SELECT id FROM tags WHERE name = 'quiet'), ct.created_at
+        FROM contact_tags ct JOIN tags t ON t.id = ct.tag_id
+        WHERE t.name IN ('spam', 'mute');
+    DELETE FROM contact_tags WHERE tag_id IN (SELECT id FROM tags WHERE name IN ('spam', 'mute'));
+    DELETE FROM tags WHERE name IN ('spam', 'mute');
+    """,
 ]
+
+
+def _py_lower(value: Any) -> Any:
+    """Unicode-aware lower() for SQL (SQLite LIKE ignores case only for ASCII)."""
+    return value.lower() if isinstance(value, str) else value
 
 
 class Database:
     """Thin async wrapper around one aiosqlite connection."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, migrations: list[str] | None = None) -> None:
         self.path = path
+        self.migrations = MIGRATIONS if migrations is None else migrations
         self._conn: aiosqlite.Connection | None = None
 
     @property
@@ -145,6 +185,7 @@ class Database:
         await self._conn.execute("PRAGMA journal_mode=WAL")
         await self._conn.execute("PRAGMA foreign_keys=ON")
         await self._conn.execute("PRAGMA busy_timeout=5000")
+        await self._conn.create_function("py_lower", 1, _py_lower, deterministic=True)
         await self._migrate()
 
     async def close(self) -> None:
@@ -157,7 +198,7 @@ class Database:
         async with self.conn.execute("SELECT COALESCE(MAX(version), 0) FROM schema_version") as cur:
             row = await cur.fetchone()
         current = int(row[0]) if row else 0
-        for version, sql in enumerate(MIGRATIONS, start=1):
+        for version, sql in enumerate(self.migrations, start=1):
             if version <= current:
                 continue
             logger.info("Applying DB migration v%s", version)

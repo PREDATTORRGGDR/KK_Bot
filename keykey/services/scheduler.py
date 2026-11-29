@@ -16,8 +16,8 @@ TimesProvider = Callable[[], Awaitable[list[str]]]
 class Scheduler:
     """Minimal asyncio scheduler. Job errors are logged and never stop the loop."""
 
-    def __init__(self, tz: ZoneInfo) -> None:
-        self.tz = tz
+    def __init__(self, tz: Callable[[], ZoneInfo]) -> None:
+        self.tz = tz  # callable: the owner can change the zone at runtime
         self._interval: list[tuple[str, float, Job]] = []
         self._daily: list[tuple[str, TimesProvider, Job]] = []
         self._tasks: list[asyncio.Task[None]] = []
@@ -58,7 +58,7 @@ class Scheduler:
     async def _run_minutely(self) -> None:
         last_minute = ""
         while True:
-            now = datetime.now(self.tz)
+            now = datetime.now(self.tz())
             minute = now.strftime("%H:%M")
             if minute != last_minute:
                 last_minute = minute

@@ -1,4 +1,5 @@
-"""Module 1: archive. Caches every business message, catches deletions and edits."""
+"""Module 1: archive. Caches every business message, catches deletions and edits,
+deletes messages on the bot's behalf (mute purge, commands, vanish) and cleans old cache."""
 from __future__ import annotations
 
 import logging
@@ -8,10 +9,13 @@ from pathlib import Path
 from aiogram import Bot
 from aiogram.types import BusinessMessagesDeleted, Chat, FSInputFile, Message
 
+from keykey import texts as T
 from keykey.config import Config
 from keykey.db import Database
-from keykey.tags import get_contact_tags, has_flag
-from keykey.utils import TG_CAPTION_LIMIT, esc, fmt_ts, notify_owner, now_ts, truncate, user_label
+from keykey.prefs import Prefs
+from keykey.services.connections import ConnectionInfo
+from keykey.tags import get_contact_tags, has_flag, tags_with
+from keykey.utils import TG_CAPTION_LIMIT, fmt_ts, notify_owner, now_ts
 
 logger = logging.getLogger("keykey.archive")
 
@@ -21,7 +25,7 @@ DEFAULT_EXT = {
     "video_note": ".mp4", "sticker": ".webp", "audio": ".mp3", "document": "",
 }
 MEDIA_KINDS = ("video", "animation", "document", "audio", "voice", "video_note", "sticker")  # animation before document
-NOTICE_TEXT_LIMIT = 1500
+NO_CAPTION_KINDS = {"video_note", "sticker"}
 
 
 @dataclass(slots=True)
@@ -74,10 +78,11 @@ def message_type(message: Message, media: MediaInfo | None) -> str:
 class ArchiveService:
     """Stores messages and reports deleted/edited ones to the owner."""
 
-    def __init__(self, db: Database, bot: Bot, config: Config) -> None:
+    def __init__(self, db: Database, bot: Bot, config: Config, prefs: Prefs) -> None:
         self.db = db
         self.bot = bot
         self.config = config
+        self.prefs = prefs
 
     # ---------- storing ----------
 
@@ -85,30 +90,35 @@ class ArchiveService:
         await self.db.execute(
             "INSERT INTO contacts (user_id, first_name, last_name, username, is_bot, first_seen, last_seen) "
             "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET "
-            "first_name=excluded.first_name, last_name=excluded.last_name, username=excluded.username, "
+            "first_name=COALESCE(excluded.first_name, contacts.first_name), "
+            "last_name=COALESCE(excluded.last_name, contacts.last_name), "
+            "username=COALESCE(excluded.username, contacts.username), "
             "is_bot=MAX(contacts.is_bot, excluded.is_bot), "
             "first_seen=MIN(COALESCE(contacts.first_seen, excluded.first_seen), excluded.first_seen), "
             "last_seen=MAX(COALESCE(contacts.last_seen, 0), excluded.last_seen)",
             (chat.id, chat.first_name, chat.last_name, chat.username, int(is_bot), ts, ts),
         )
 
-    async def save(self, message: Message, connection_id: str) -> None:
+    async def save(self, message: Message, connection_id: str, *, outgoing: bool | None = None,
+                   via_bot: bool = False) -> None:
         """Cache a business message right away (incl. owner's own) and download its media."""
         ts = int(message.date.timestamp())
         sender = message.from_user
-        is_out = bool(sender and sender.id == self.config.owner_id)
+        is_out = outgoing if outgoing is not None else bool(sender and sender.id == self.config.owner_id)
         is_bot = bool(sender and sender.id == message.chat.id and sender.is_bot)
+        via = via_bot or bool(message.sender_business_bot)
         await self.upsert_contact(message.chat, ts, is_bot)
 
         media = extract_media(message)
         path = await self.download(message.chat.id, message.message_id, media) if media else None
         await self.db.execute(
             "INSERT INTO messages (connection_id, chat_id, message_id, sender_id, is_outgoing, msg_type, text, "
-            "file_id, file_unique_id, media_path, date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(chat_id, message_id) DO NOTHING",
-            (connection_id, message.chat.id, message.message_id, sender.id if sender else None, int(is_out),
+            "file_id, file_unique_id, media_path, date, via_bot) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(chat_id, message_id) DO UPDATE SET via_bot = MAX(messages.via_bot, excluded.via_bot)",
+            (connection_id, message.chat.id, message.message_id,
+             sender.id if sender else (self.config.owner_id if is_out else None), int(is_out),
              message_type(message, media), message_text(message),
-             media.file_id if media else None, media.file_unique_id if media else None, path, ts),
+             media.file_id if media else None, media.file_unique_id if media else None, path, ts, int(via)),
         )
 
     async def download(self, chat_id: int, message_id: int, media: MediaInfo) -> str | None:
@@ -129,6 +139,51 @@ class ArchiveService:
             logger.warning("Cannot download media %s/%s (%s): %s", chat_id, message_id, media.kind, exc)
             return None
 
+    # ---------- bot-side deletion ----------
+
+    async def bot_delete(self, conn: ConnectionInfo, chat_id: int, message_ids: list[int], reason: str) -> bool:
+        """Delete messages in a business chat. Marks them in bot_deleted BEFORE the API call,
+        so the resulting deleted_business_messages update is ignored. Rolls back on failure."""
+        ts = now_ts()
+        for mid in message_ids:
+            await self.db.execute(
+                "INSERT OR IGNORE INTO bot_deleted (chat_id, message_id, reason, created_at) VALUES (?, ?, ?, ?)",
+                (chat_id, mid, reason, ts),
+            )
+            await self.db.execute(
+                "UPDATE messages SET deleted_by_bot = 1, deleted_at = COALESCE(deleted_at, ?) "
+                "WHERE chat_id = ? AND message_id = ?",
+                (ts, chat_id, mid),
+            )
+        try:
+            await self.bot.delete_business_messages(business_connection_id=conn.id, message_ids=message_ids)
+            return True
+        except Exception as exc:
+            logger.warning("delete_business_messages %s/%s (%s) failed: %s", chat_id, message_ids, reason, exc)
+            for mid in message_ids:
+                await self.db.execute("DELETE FROM bot_deleted WHERE chat_id = ? AND message_id = ? AND created_at = ?",
+                                      (chat_id, mid, ts))
+                await self.db.execute(
+                    "UPDATE messages SET deleted_by_bot = 0, deleted_at = NULL "
+                    "WHERE chat_id = ? AND message_id = ? AND deleted_at = ?",
+                    (chat_id, mid, ts),
+                )
+            return False
+
+    async def purge(self, message: Message, conn: ConnectionInfo) -> bool:
+        """Mute: the message is already archived (with media); now delete it from the chat."""
+        if not conn.can_delete_all:
+            return False
+        return await self.bot_delete(conn, message.chat.id, [message.message_id], "mute")
+
+    async def purged_count(self, chat_id: int | None = None, since: int = 0) -> int:
+        if chat_id is None:
+            return int(await self.db.fetchval(
+                "SELECT COUNT(*) FROM bot_deleted WHERE reason = 'mute' AND created_at >= ?", (since,), 0))
+        return int(await self.db.fetchval(
+            "SELECT COUNT(*) FROM bot_deleted WHERE reason = 'mute' AND chat_id = ? AND created_at >= ?",
+            (chat_id, since), 0))
+
     # ---------- labels ----------
 
     async def contact_label(self, user_id: int | None) -> str:
@@ -136,12 +191,12 @@ class ArchiveService:
             return "неизвестно"
         row = await self.db.fetchone("SELECT * FROM contacts WHERE user_id = ?", (user_id,))
         if row is None:
-            return user_label(user_id)
-        return user_label(user_id, row["first_name"], row["last_name"], row["username"])
+            return T.person(None, None, None, user_id)
+        return T.person(row["first_name"], row["last_name"], row["username"])
 
     async def sender_label(self, row) -> str:
         if row["is_outgoing"]:
-            return "вас"
+            return "<b>Ты</b>"
         return await self.contact_label(row["sender_id"])
 
     async def _should_notify(self, chat_id: int, is_outgoing: bool) -> bool:
@@ -153,10 +208,11 @@ class ArchiveService:
 
     async def handle_deleted(self, event: BusinessMessagesDeleted) -> None:
         chat_id = event.chat.id
-        tz = self.config.zone
         silent = has_flag(await get_contact_tags(self.db, chat_id), "silent")
         missing: list[int] = []
         for mid in event.message_ids:
+            if await self.db.fetchone("SELECT 1 FROM bot_deleted WHERE chat_id = ? AND message_id = ?", (chat_id, mid)):
+                continue  # deleted by keykey itself (mute / command / vanish)
             row = await self.db.fetchone(
                 "SELECT * FROM messages WHERE chat_id = ? AND message_id = ?", (chat_id, mid)
             )
@@ -168,67 +224,56 @@ class ArchiveService:
             await self.db.log_event("deleted", chat_id, ts)
             if silent or not await self._should_notify(chat_id, bool(row["is_outgoing"])):
                 continue
-            await self._notify_deleted(row, tz)
+            await self._notify_deleted(row)
         if missing and not silent:
-            chat = await self.contact_label(chat_id)
-            ids = ", ".join(str(m) for m in missing)
-            await notify_owner(self.bot, self.config, f"🗑 сообщения нет в кэше ({ids}) | чат: {chat}")
+            await notify_owner(self.bot, self.config, T.deleted_missing(await self.contact_label(chat_id), missing))
 
-    async def _notify_deleted(self, row, tz) -> None:
-        text = row["text"]
-        body = esc(truncate(text, NOTICE_TEXT_LIMIT)) if text else "<i>[без текста]</i>"
-        kind = "" if row["msg_type"] == "text" else f"\n📎 {esc(row['msg_type'])}"
-        notice = (
-            f"🗑 Удалено | от {await self.sender_label(row)} | чат: {await self.contact_label(row['chat_id'])} "
-            f"| {fmt_ts(row['date'], tz)} | {body}{kind}"
-        )
-        sent = await notify_owner(self.bot, self.config, notice)
-        if row["file_id"] or row["media_path"]:
-            await self.send_media(row, reply_to=sent.message_id if sent else None)
+    async def _notify_deleted(self, row) -> None:
+        who = await self.sender_label(row)
+        when = fmt_ts(row["date"], self.prefs.zone)
+        kind = row["msg_type"]
+        has_media = bool(row["file_id"] or row["media_path"])
+        if has_media and kind not in NO_CAPTION_KINDS:
+            caption = T.deleted(who, when, row["text"], kind, limit=600)
+            if len(caption) <= TG_CAPTION_LIMIT and await self.send_media(row, caption=caption):
+                return
+        sent = await notify_owner(self.bot, self.config, T.deleted(who, when, row["text"], kind))
+        if has_media and not await self.send_media(row, reply_to=sent.message_id if sent else None):
+            await notify_owner(self.bot, self.config, T.media_resend_failed(kind))
 
-    async def send_media(self, row, reply_to: int | None = None) -> None:
-        """Re-send cached media: local file first, then file_id."""
-        sources = []
+    async def send_media(self, row, caption: str | None = None, reply_to: int | None = None) -> bool:
+        """Re-send cached media to the owner: local file first, then file_id."""
+        sources: list = []
         if row["media_path"] and Path(row["media_path"]).is_file():
             sources.append(FSInputFile(row["media_path"]))
         if row["file_id"]:
             sources.append(row["file_id"])
-        kind = row["msg_type"]
-        caption = truncate(f"🔑 keykey: медиа сообщения {row['message_id']}", TG_CAPTION_LIMIT)
         for source in sources:
             try:
-                await self._send_by_kind(kind, source, caption, reply_to)
-                return
+                await self._send_by_kind(row["msg_type"], source, caption, reply_to)
+                return True
             except Exception as exc:
-                logger.warning("Re-send of %s via %s failed: %s", kind, type(source).__name__, exc)
-        if sources:
-            await notify_owner(self.bot, self.config, f"медиа ({esc(kind)}) не удалось переслать")
+                logger.warning("Re-send of %s via %s failed: %s", row["msg_type"], type(source).__name__, exc)
+        return False
 
-    async def _send_by_kind(self, kind: str, source, caption: str, reply_to: int | None) -> None:
+    async def _send_by_kind(self, kind: str, source, caption: str | None, reply_to: int | None) -> None:
         chat = self.config.owner_id
         common = {"reply_to_message_id": reply_to} if reply_to else {}
-        if kind == "photo":
-            await self.bot.send_photo(chat, source, caption=caption, **common)
-        elif kind == "video":
-            await self.bot.send_video(chat, source, caption=caption, **common)
-        elif kind == "animation":
-            await self.bot.send_animation(chat, source, caption=caption, **common)
-        elif kind == "audio":
-            await self.bot.send_audio(chat, source, caption=caption, **common)
-        elif kind == "voice":
-            await self.bot.send_voice(chat, source, caption=caption, **common)
-        elif kind == "video_note":
+        senders = {
+            "photo": self.bot.send_photo, "video": self.bot.send_video, "animation": self.bot.send_animation,
+            "audio": self.bot.send_audio, "voice": self.bot.send_voice,
+        }
+        if kind == "video_note":
             await self.bot.send_video_note(chat, source, **common)
         elif kind == "sticker":
             await self.bot.send_sticker(chat, source, **common)
         else:
-            await self.bot.send_document(chat, source, caption=caption, **common)
+            await senders.get(kind, self.bot.send_document)(chat, source, caption=caption, **common)
 
     # ---------- edits ----------
 
     async def handle_edit(self, message: Message, connection_id: str) -> None:
         chat_id, mid = message.chat.id, message.message_id
-        tz = self.config.zone
         row = await self.db.fetchone("SELECT * FROM messages WHERE chat_id = ? AND message_id = ?", (chat_id, mid))
         new_text = message_text(message)
         ed = message.edit_date
@@ -237,12 +282,9 @@ class ArchiveService:
 
         if row is None:
             await self.save(message, connection_id)
-            if await self._should_notify(chat_id, is_out):
-                await notify_owner(
-                    self.bot, self.config,
-                    f"✏️ сообщения нет в кэше ({mid}) | чат: {await self.contact_label(chat_id)}\n"
-                    f"→ Стало: {esc(truncate(new_text, NOTICE_TEXT_LIMIT)) or '<i>[без текста]</i>'}",
-                )
+            if self.prefs.notify_edits and await self._should_notify(chat_id, is_out):
+                await notify_owner(self.bot, self.config,
+                                   T.edited_missing(await self.contact_label(chat_id), mid, new_text))
             return
 
         old_text = row["text"]
@@ -266,13 +308,41 @@ class ArchiveService:
             await self.db.execute("UPDATE messages SET text = ?, edited_at = ? WHERE id = ?", (new_text, ts, row["id"]))
         await self.db.log_event("edited", chat_id, ts)
 
-        if not await self._should_notify(chat_id, bool(row["is_outgoing"])):
+        if not self.prefs.notify_edits or not await self._should_notify(chat_id, bool(row["is_outgoing"])):
             return
-        extra = "\n📎 медиа заменено" if media_changed else ""
         await notify_owner(
             self.bot, self.config,
-            f"✏️ Изменено | от {await self.sender_label(row)} | чат: {await self.contact_label(chat_id)} "
-            f"| {fmt_ts(ts, tz)}\n"
-            f"Было: {esc(truncate(old_text, NOTICE_TEXT_LIMIT)) or '<i>[без текста]</i>'}\n"
-            f"→ Стало: {esc(truncate(new_text, NOTICE_TEXT_LIMIT)) or '<i>[без текста]</i>'}{extra}",
+            T.edited(await self.sender_label(row), fmt_ts(ts, self.prefs.zone), old_text, new_text, media_changed),
         )
+
+    # ---------- cleanup ----------
+
+    async def cleanup(self) -> int:
+        """Delete cache and media older than cache_days, except chats tagged vip / keep."""
+        cutoff = now_ts() - self.prefs.cache_days * 86400
+        keep_tags = tags_with("keep_cache")
+        marks = ",".join("?" * len(keep_tags)) or "''"
+        keep_sql = (f"SELECT ct.user_id FROM contact_tags ct JOIN tags t ON t.id = ct.tag_id "
+                    f"WHERE t.name IN ({marks})")
+        rows = await self.db.fetchall(
+            f"SELECT id, chat_id, message_id, media_path FROM messages WHERE date < ? AND chat_id NOT IN ({keep_sql})",
+            (cutoff, *keep_tags),
+        )
+        for r in rows:
+            if r["media_path"]:
+                try:
+                    Path(r["media_path"]).unlink(missing_ok=True)
+                except OSError as exc:
+                    logger.warning("Cannot remove %s: %s", r["media_path"], exc)
+            await self.db.conn.execute("DELETE FROM message_edits WHERE chat_id = ? AND message_id = ?",
+                                       (r["chat_id"], r["message_id"]))
+            await self.db.conn.execute("DELETE FROM messages WHERE id = ?", (r["id"],))
+        await self.db.conn.commit()
+        # empty media folders
+        if self.config.media_dir.is_dir():
+            for d in self.config.media_dir.iterdir():
+                if d.is_dir() and not any(d.iterdir()):
+                    d.rmdir()
+        if rows:
+            logger.info("Cleanup: removed %s cached messages older than %s days", len(rows), self.prefs.cache_days)
+        return len(rows)

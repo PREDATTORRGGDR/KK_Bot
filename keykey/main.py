@@ -3,19 +3,18 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.types import ErrorEvent
 
-from keykey.config import Config, get_config
+from keykey import texts as T
+from keykey.config import get_config
+from keykey.container import Services
 from keykey.db import Database
-from keykey.handlers import business, owner
-from keykey.services.archive import ArchiveService
-from keykey.services.autoreply import AutoReplyService
-from keykey.services.connections import ConnectionService
-from keykey.services.modes import ModesService
+from keykey.handlers import business, menu, owner
 from keykey.services.scheduler import Scheduler
 from keykey.utils import RetryAfterMiddleware, notify_owner, setup_logging
 
@@ -31,18 +30,40 @@ ALLOWED_UPDATES = [
 ]
 
 
-def mode_watcher(bot: Bot, config: Config, modes: ModesService):
+def mode_watcher(svc: Services):
     """Job: tell the owner when the schedule switches the mode."""
     state: dict[str, tuple[str, str] | None] = {"last": None}
 
     async def job() -> None:
-        current = await modes.effective_mode()
+        current = await svc.modes.effective_mode()
         last = state["last"]
         state["last"] = current
         if last is not None and last[0] != current[0]:
-            how = "по расписанию" if current[1] == "schedule" else "(ручной режим)"
-            await notify_owner(bot, config, f"🕒 режим автоответчика: <b>{current[0]}</b> {how}")
+            await notify_owner(svc.bot, svc.config, T.mode_switched(current[0], current[1] == "schedule"))
 
+    return job
+
+
+def digest_job(svc: Services):
+    async def job() -> None:
+        d = await svc.unanswered.digest_data()
+        morning = datetime.now(svc.prefs.zone).hour < 12
+        top = [(T.person(w.first_name, w.last_name, w.username), w.waiting) for w in d["items"]]
+        await notify_owner(svc.bot, svc.config,
+                           T.digest(morning, top, len(d["items"]), d["purged"], d["deleted"], d["edited"]))
+    return job
+
+
+def backup_job(svc: Services):
+    async def job() -> None:
+        if not svc.prefs.backup_auto:
+            return
+        try:
+            files, split = await svc.backup.run()
+            await notify_owner(svc.bot, svc.config, T.backup_done(files, split))
+        except Exception:
+            logger.exception("Auto backup failed")
+            await notify_owner(svc.bot, svc.config, T.backup_failed())
     return job
 
 
@@ -52,11 +73,18 @@ async def on_error(event: ErrorEvent) -> bool:
     return True
 
 
+def build_dispatcher(svc: Services) -> Dispatcher:
+    dp = Dispatcher(svc=svc)
+    dp.include_routers(business.get_router(svc.config), menu.get_router(svc.config), owner.get_router(svc.config))
+    dp.errors.register(on_error)
+    return dp
+
+
 async def main() -> None:
     config = get_config()
     setup_logging(config)
     config.media_dir.mkdir(parents=True, exist_ok=True)
-    logger.info("keykey starting (owner=%s, tz=%s)", config.owner_id, config.tz)
+    logger.info("keykey starting (owner=%s)", config.owner_id)
 
     db = Database(config.db_path)
     await db.connect()
@@ -64,26 +92,34 @@ async def main() -> None:
     bot = Bot(config.bot_token.get_secret_value(), default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     bot.session.middleware(RetryAfterMiddleware())
 
-    modes = ModesService(db, config)
-    connections = ConnectionService(db, bot, config)
-    archive = ArchiveService(db, bot, config)
-    autoreply = AutoReplyService(db, bot, config, modes)
+    svc = Services.build(config, db, bot)
+    await svc.prefs.load()
+    dp = build_dispatcher(svc)
 
-    dp = Dispatcher(db=db, config=config, modes=modes, connections=connections, archive=archive, autoreply=autoreply)
-    dp.include_routers(business.get_router(config), owner.get_router(config))
-    dp.errors.register(on_error)
+    scheduler = Scheduler(lambda: svc.prefs.zone)
+    scheduler.every("mode_watch", 60, mode_watcher(svc))
+    scheduler.every("cleanup", 6 * 3600, svc.archive.cleanup)
 
-    scheduler = Scheduler(config.zone)
-    scheduler.every("mode_watch", 60, mode_watcher(bot, config, modes))
+    async def digest_times() -> list[str]:
+        return svc.prefs.digest_times
+
+    async def backup_times() -> list[str]:
+        return [svc.prefs.backup_time] if svc.prefs.backup_auto else []
+
+    scheduler.daily("digest", digest_times, digest_job(svc))
+    scheduler.daily("backup", backup_times, backup_job(svc))
     scheduler.start()
 
     await owner.set_owner_commands(bot, config)
-    await notify_owner(bot, config, "запущен ✅")
+    await svc.fun.resume_pending()
+    await notify_owner(bot, config, T.started())
+    await svc.connections.refresh_all()  # rights check at startup (warns once if delete-any is missing)
     try:
         await dp.start_polling(bot, allowed_updates=ALLOWED_UPDATES, handle_signals=True)
     finally:
         logger.info("keykey stopping")
         await scheduler.stop()
+        await svc.fun.stop()
         await db.close()
         await bot.session.close()
 

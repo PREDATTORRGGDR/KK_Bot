@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 
 from keykey.config import Config
 from keykey.db import Database
+from keykey.prefs import Prefs
 from keykey.utils import now_ts
 
 MODES: tuple[str, ...] = ("work", "sleep", "busy", "off")
@@ -52,9 +53,10 @@ class ModesService:
     """Current mode, reply texts and schedule. The latest change wins:
     /mode overrides an active window until the next window starts."""
 
-    def __init__(self, db: Database, config: Config) -> None:
+    def __init__(self, db: Database, config: Config, prefs: Prefs) -> None:
         self.db = db
         self.config = config
+        self.prefs = prefs
 
     async def manual_mode(self) -> str:
         return await self.db.get_setting("mode", "off") or "off"
@@ -116,7 +118,7 @@ class ModesService:
         manual = await self.manual_mode()
         if not await self.schedule_enabled():
             return manual, "manual"
-        now = now or datetime.now(self.config.zone)
+        now = now or datetime.now(self.prefs.zone)
         set_at = int(await self.db.get_setting("mode_set_at", "0") or 0)
         best: tuple[datetime, ScheduleRule] | None = None
         for rule in await self.rules():

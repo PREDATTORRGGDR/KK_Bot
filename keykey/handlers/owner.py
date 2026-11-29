@@ -1,261 +1,333 @@
-"""Owner's private chat with the bot: settings and control commands. Everyone else is ignored."""
+"""Owner's slash commands in the private chat with the bot. Everyone else gets silence."""
 from __future__ import annotations
 
 import logging
 
 from aiogram import Bot, F, Router
-from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import BotCommand, BotCommandScopeChat, Message
+from aiogram.filters import Command, CommandObject
+from aiogram.types import BotCommand, BotCommandScopeChat, BufferedInputFile, Message
 
+from keykey import texts as T
 from keykey.config import Config
-from keykey.db import Database
-from keykey.services.connections import ConnectionService
-from keykey.services.modes import MODES, ModesService, parse_range
-from keykey.utils import esc, fmt_ts, now_ts, reply_owner, safe_handler, user_label, yes_no
+from keykey.container import Services
+from keykey.handlers import screens as S
+from keykey.handlers.inline_commands import add_note, reset_contact, set_tag
+from keykey.handlers.menu import send_unanswered
+from keykey.services.contacts import normalize_tag
+from keykey.services.export import FORMATS
+from keykey.services.modes import MODES, parse_range
+from keykey.services.stats import PERIODS
+from keykey.tags import TAG_REGISTRY
+from keykey.utils import fmt_ts, now_ts, reply_owner, safe_handler
 
 logger = logging.getLogger("keykey.owner")
 
-MODE_TITLES = {"work": "работа", "sleep": "сон", "busy": "занят", "off": "выключен"}
-
-HELP = """<b>Автоответчик</b>
-/mode [work|sleep|busy|off] — текущий режим / сменить
-/set_reply &lt;режим&gt; &lt;текст&gt; — текст автоответа
-/toggle_reply &lt;режим&gt; on|off — вкл/выкл ответ режима
-/show_reply — тексты всех режимов
-/set_cooldown &lt;часы&gt; — один ответ человеку за период (сейчас {cooldown} ч)
-/schedule — расписание режимов:
-  /schedule add sleep 00:00-08:00
-  /schedule del &lt;id&gt; · /schedule clear · /schedule on|off
-
-<b>Чёрный список</b> (без автоответа)
-/block &lt;user_id|@username&gt; · /unblock &lt;…&gt; · /blacklist
-
-<b>Прочее</b>
-/status — подключение, права, режим, архив
-/help — эта справка"""
-
 BOT_COMMANDS = [
-    ("status", "подключение и права"),
-    ("mode", "режим автоответчика"),
-    ("show_reply", "тексты автоответов"),
-    ("set_reply", "задать текст автоответа"),
-    ("toggle_reply", "вкл/выкл ответ режима"),
-    ("set_cooldown", "период между ответами"),
-    ("schedule", "расписание режимов"),
-    ("block", "в чёрный список"),
-    ("unblock", "убрать из чёрного списка"),
-    ("blacklist", "чёрный список"),
-    ("help", "справка"),
+    ("menu", "главное меню"), ("help", "шпаргалка"), ("status", "подключение и права"),
+    ("mode", "режим автоответчика"), ("show_reply", "тексты автоответов"), ("set_reply", "текст автоответа"),
+    ("set_cooldown", "период автоответа"), ("schedule", "расписание режимов"),
+    ("unanswered", "неотвеченные чаты"), ("set_unanswered", "порог неотвеченных"),
+    ("stats", "статистика"), ("search", "поиск по архиву"), ("export", "экспорт чата"),
+    ("backup", "бэкап сейчас"), ("backup_auto", "автобэкап вкл/выкл"),
+    ("card", "карточка контакта"), ("mute", "мут контакта"), ("block", "в чёрный список"),
 ]
+
+# DM versions of tag commands: /mute @user, /unmute 123 … generated from the registry (latin words).
+DM_TAG_COMMANDS: dict[str, tuple[str, bool]] = {}
+for _tag, _b in TAG_REGISTRY.items():
+    DM_TAG_COMMANDS.update({w: (_tag, True) for w in _b.set_cmds if w.isascii()})
+    DM_TAG_COMMANDS.update({w: (_tag, False) for w in _b.unset_cmds if w.isascii()})
 
 
 async def set_owner_commands(bot: Bot, config: Config) -> None:
     """Command menu visible only in the owner's chat."""
     try:
-        await bot.set_my_commands(
-            [BotCommand(command=c, description=d) for c, d in BOT_COMMANDS],
-            scope=BotCommandScopeChat(chat_id=config.owner_id),
-        )
+        await bot.set_my_commands([BotCommand(command=c, description=d) for c, d in BOT_COMMANDS],
+                                  scope=BotCommandScopeChat(chat_id=config.owner_id))
     except Exception:
         logger.exception("set_my_commands failed")
-
-
-async def resolve_user(db: Database, arg: str) -> int | None:
-    """'123456' or '@username' (from the archive) -> user id."""
-    arg = arg.strip()
-    if arg.lstrip("-").isdigit():
-        return int(arg)
-    if arg.startswith("@") and len(arg) > 1:
-        return await db.fetchval("SELECT user_id FROM contacts WHERE username = ? COLLATE NOCASE", (arg[1:],))
-    return None
-
-
-def mode_name(mode: str) -> str:
-    return f"<b>{mode}</b> ({MODE_TITLES.get(mode, mode)})"
 
 
 def get_router(config: Config) -> Router:
     router = Router(name="owner")
     router.message.filter(F.chat.type == "private", F.from_user.id == config.owner_id)
-    router.callback_query.filter(F.from_user.id == config.owner_id)
 
-    @router.message(CommandStart())
-    @safe_handler
-    async def cmd_start(message: Message, connections: ConnectionService, modes: ModesService) -> None:
-        conns = [c for c in await connections.all() if c.is_enabled]
-        mode, source = await modes.effective_mode()
-        link = "подключён ✅" if conns else "не подключён ❌ (Настройки → Telegram Business → Чат-боты)"
-        await reply_owner(
-            message,
-            "привет! Я keykey — твой личный менеджер-бот.\n"
-            "Архивирую переписку, ловлю удалённые и изменённые сообщения, отвечаю, пока тебя нет.\n\n"
-            f"Business: {link}\nРежим: {mode_name(mode)}{' по расписанию' if source == 'schedule' else ''}\n\n"
-            "Справка: /help",
-        )
-
-    @router.message(Command("help"))
-    @safe_handler
-    async def cmd_help(message: Message, modes: ModesService) -> None:
-        await reply_owner(message, "\n" + HELP.format(cooldown=f"{await modes.cooldown_hours():g}"))
+    async def target(svc: Services, args: str) -> tuple[int | None, str]:
+        """First arg -> user id, rest -> remaining text."""
+        parts = args.split(maxsplit=1)
+        if not parts:
+            return None, ""
+        return await svc.contacts.resolve(parts[0]), (parts[1] if len(parts) > 1 else "")
 
     @router.message(Command("status"))
     @safe_handler
-    async def cmd_status(message: Message, db: Database, connections: ConnectionService, modes: ModesService) -> None:
-        tz = config.zone
-        lines = ["📊 статус"]
-        conns = await connections.all()
-        if not conns:
-            lines.append("Business: нет подключений")
-        for c in conns:
-            lines.append(
-                f"Business {'активно' if c.is_enabled else 'выключено'}: отвечать {yes_no(c.can_reply)} · "
-                f"удалять {yes_no(c.can_delete)}"
-            )
-        mode, source = await modes.effective_mode()
-        lines.append(f"Режим: {mode_name(mode)} ({'расписание' if source == 'schedule' else 'вручную'})")
-        lines.append(f"Период автоответа: {await modes.cooldown_hours():g} ч")
-        total = await db.fetchval("SELECT COUNT(*) FROM messages", default=0)
-        chats = await db.fetchval("SELECT COUNT(DISTINCT chat_id) FROM messages", default=0)
-        last = await db.fetchval("SELECT MAX(date) FROM messages")
-        lines.append(f"Архив: {total} сообщений в {chats} чатах, последнее {fmt_ts(last, tz)}")
-        await reply_owner(message, "\n".join(lines))
+    async def cmd_status(message: Message, svc: Services) -> None:
+        conns = [(c.is_enabled, c.can_reply, c.can_delete, c.can_delete_all) for c in await svc.connections.all()]
+        mode, source = await svc.modes.effective_mode()
+        total = await svc.db.fetchval("SELECT COUNT(*) FROM messages", default=0)
+        chats = await svc.db.fetchval("SELECT COUNT(DISTINCT chat_id) FROM messages", default=0)
+        last = fmt_ts(await svc.db.fetchval("SELECT MAX(date) FROM messages"), svc.prefs.zone)
+        await reply_owner(message, T.status(conns, mode, source == "schedule", await svc.modes.cooldown_hours(),
+                                            total, chats, last))
 
-    # ---------- modes ----------
+    # ---------- modes / autoreply ----------
 
     @router.message(Command("mode"))
     @safe_handler
-    async def cmd_mode(message: Message, command: CommandObject, modes: ModesService) -> None:
+    async def cmd_mode(message: Message, command: CommandObject, svc: Services) -> None:
         arg = (command.args or "").strip().lower()
         if not arg:
-            mode, source = await modes.effective_mode()
-            manual = await modes.manual_mode()
-            extra = f"\nВручную выбран: {mode_name(manual)}, но сейчас действует расписание." if source == "schedule" else ""
-            await reply_owner(message, f"режим: {mode_name(mode)}{extra}\nДоступно: {', '.join(MODES)}\nПример: /mode sleep")
+            mode, source = await svc.modes.effective_mode()
+            await reply_owner(message, T.mode_now(mode, source == "schedule", await svc.modes.manual_mode()))
             return
         if arg not in MODES:
-            await reply_owner(message, f"нет режима «{esc(arg)}». Доступно: {', '.join(MODES)}")
+            await reply_owner(message, T.mode_unknown())
             return
-        await modes.set_mode(arg)
-        text, enabled = await modes.get_reply(arg)
-        warn = "" if arg == "off" or (enabled and text) else "\n⚠️ У этого режима ответ выключен или пуст."
-        await reply_owner(message, f"режим: {mode_name(arg)}. Действует до начала следующего окна расписания.{warn}")
+        await svc.modes.set_mode(arg)
+        text, enabled = await svc.modes.get_reply(arg)
+        await reply_owner(message, T.mode_set(arg, not (enabled and text)))
 
     @router.message(Command("set_reply"))
     @safe_handler
-    async def cmd_set_reply(message: Message, command: CommandObject, modes: ModesService) -> None:
+    async def cmd_set_reply(message: Message, command: CommandObject, svc: Services) -> None:
         parts = (command.args or "").split(maxsplit=1)
         if len(parts) < 2 or parts[0].lower() not in MODES or parts[0].lower() == "off":
-            await reply_owner(message, "формат: /set_reply &lt;work|sleep|busy&gt; &lt;текст&gt;")
+            await reply_owner(message, T.reply_bad())
             return
-        mode, text = parts[0].lower(), parts[1].strip()
-        await modes.set_reply_text(mode, text)
-        await reply_owner(message, f"текст для {mode_name(mode)} сохранён:\n<blockquote>{esc(text)}</blockquote>")
+        await svc.modes.set_reply_text(parts[0].lower(), parts[1].strip())
+        await reply_owner(message, T.reply_saved(parts[0].lower()))
 
     @router.message(Command("toggle_reply"))
     @safe_handler
-    async def cmd_toggle_reply(message: Message, command: CommandObject, modes: ModesService) -> None:
+    async def cmd_toggle_reply(message: Message, command: CommandObject, svc: Services) -> None:
         parts = (command.args or "").lower().split()
         if len(parts) != 2 or parts[0] not in MODES or parts[1] not in ("on", "off"):
-            await reply_owner(message, "формат: /toggle_reply &lt;режим&gt; on|off")
+            await reply_owner(message, T.toggle_bad())
             return
-        await modes.set_reply_enabled(parts[0], parts[1] == "on")
-        await reply_owner(message, f"ответ режима {mode_name(parts[0])}: {'включён ✅' if parts[1] == 'on' else 'выключен ❌'}")
+        await svc.modes.set_reply_enabled(parts[0], parts[1] == "on")
+        await reply_owner(message, T.reply_toggled(parts[0], parts[1] == "on"))
 
     @router.message(Command("show_reply"))
     @safe_handler
-    async def cmd_show_reply(message: Message, modes: ModesService) -> None:
-        current, _ = await modes.effective_mode()
-        lines = ["тексты автоответов:"]
-        for mode, text, enabled in await modes.all_replies():
-            mark = "👉 " if mode == current else ""
-            body = f"<blockquote>{esc(text)}</blockquote>" if text else " <i>(пусто)</i>"
-            lines.append(f"\n{mark}{mode_name(mode)} {yes_no(enabled)}{body}")
-        lines.append(f"\nПериод: {await modes.cooldown_hours():g} ч на человека")
-        await reply_owner(message, "\n".join(lines))
+    async def cmd_show_reply(message: Message, svc: Services) -> None:
+        text, markup = await S.reply(svc)
+        await message.answer(text, reply_markup=markup)
 
     @router.message(Command("set_cooldown"))
     @safe_handler
-    async def cmd_set_cooldown(message: Message, command: CommandObject, modes: ModesService) -> None:
+    async def cmd_set_cooldown(message: Message, command: CommandObject, svc: Services) -> None:
         try:
             hours = float((command.args or "").replace(",", ".").strip())
-            if not 0 <= hours <= 24 * 30:
+            if not 0 <= hours <= 720:
                 raise ValueError
         except ValueError:
-            await reply_owner(message, "формат: /set_cooldown &lt;часы&gt;, от 0 до 720. Пример: /set_cooldown 24")
+            await reply_owner(message, T.cooldown_bad())
             return
-        await modes.set_cooldown_hours(hours)
-        await reply_owner(message, f"автоответ одному человеку не чаще раза в {hours:g} ч")
+        await svc.modes.set_cooldown_hours(hours)
+        await reply_owner(message, T.cooldown_set(hours))
 
     @router.message(Command("schedule"))
     @safe_handler
-    async def cmd_schedule(message: Message, command: CommandObject, modes: ModesService) -> None:
+    async def cmd_schedule(message: Message, command: CommandObject, svc: Services) -> None:
         args = (command.args or "").split()
         sub = args[0].lower() if args else ""
         if sub == "add":
             rng = parse_range(" ".join(args[2:])) if len(args) >= 3 else None
-            if len(args) < 3 or args[1].lower() not in MODES or rng is None:
-                await reply_owner(message, "формат: /schedule add &lt;режим&gt; ЧЧ:ММ-ЧЧ:ММ\nПример: /schedule add sleep 00:00-08:00")
+            if rng is None or args[1].lower() not in MODES:
+                await reply_owner(message, T.schedule_bad())
                 return
-            rule_id = await modes.add_rule(args[1].lower(), *rng)
-            await reply_owner(message, f"правило #{rule_id}: {mode_name(args[1].lower())} {rng[0]}–{rng[1]}")
-            return
-        if sub == "del" and len(args) == 2 and args[1].isdigit():
-            ok = await modes.delete_rule(int(args[1]))
-            await reply_owner(message, f"правило #{args[1]} {'удалено' if ok else 'не найдено'}")
-            return
-        if sub == "clear":
-            await modes.clear_rules()
-            await reply_owner(message, "расписание очищено")
-            return
-        if sub in ("on", "off"):
-            await modes.set_schedule_enabled(sub == "on")
-            await reply_owner(message, f"расписание {'включено ✅' if sub == 'on' else 'выключено ❌'}")
-            return
-        rules = await modes.rules()
-        enabled = await modes.schedule_enabled()
-        lines = [f"расписание {'включено ✅' if enabled else 'выключено ❌'} ({esc(config.tz)})"]
-        lines += [f"#{r.id}: {mode_name(r.mode)} {r.start}–{r.end}" for r in rules] or ["правил нет"]
-        lines.append(
-            "\n/schedule add sleep 00:00-08:00 — добавить\n/schedule del &lt;id&gt; · /schedule clear · /schedule on|off\n"
-            "Ручной /mode действует до начала следующего окна."
-        )
-        await reply_owner(message, "\n".join(lines))
+            rule_id = await svc.modes.add_rule(args[1].lower(), *rng)
+            await reply_owner(message, T.schedule_added(rule_id, args[1].lower(), *rng))
+        elif sub == "del" and len(args) == 2 and args[1].isdigit():
+            await reply_owner(message, T.schedule_deleted(int(args[1]), await svc.modes.delete_rule(int(args[1]))))
+        elif sub == "clear":
+            await svc.modes.clear_rules()
+            await reply_owner(message, T.schedule_cleared())
+        elif sub in ("on", "off"):
+            await svc.modes.set_schedule_enabled(sub == "on")
+            await reply_owner(message, T.schedule_toggled(sub == "on"))
+        elif sub:
+            await reply_owner(message, T.schedule_bad())
+        else:
+            text, markup = await S.schedule(svc)
+            await message.answer(text, reply_markup=markup)
 
     # ---------- blacklist ----------
 
     @router.message(Command("block"))
     @safe_handler
-    async def cmd_block(message: Message, command: CommandObject, db: Database) -> None:
-        user_id = await resolve_user(db, command.args or "")
-        if user_id is None:
-            await reply_owner(message, "формат: /block &lt;user_id|@username&gt; (username ищется в архиве)")
+    async def cmd_block(message: Message, command: CommandObject, svc: Services) -> None:
+        uid, _ = await target(svc, command.args or "")
+        if uid is None:
+            await reply_owner(message, T.block_bad())
             return
-        await db.execute("INSERT OR IGNORE INTO blacklist (user_id, created_at) VALUES (?, ?)", (user_id, now_ts()))
-        await reply_owner(message, f"<code>{user_id}</code> в чёрном списке: автоответов не будет")
+        await svc.db.execute("INSERT OR IGNORE INTO blacklist (user_id, created_at) VALUES (?, ?)", (uid, now_ts()))
+        await reply_owner(message, T.blocked(uid))
 
     @router.message(Command("unblock"))
     @safe_handler
-    async def cmd_unblock(message: Message, command: CommandObject, db: Database) -> None:
-        user_id = await resolve_user(db, command.args or "")
-        if user_id is None:
-            await reply_owner(message, "формат: /unblock &lt;user_id|@username&gt;")
+    async def cmd_unblock(message: Message, command: CommandObject, svc: Services) -> None:
+        uid, _ = await target(svc, command.args or "")
+        if uid is None:
+            await reply_owner(message, T.block_bad())
             return
-        ok = await db.execute("DELETE FROM blacklist WHERE user_id = ?", (user_id,))
-        await reply_owner(message, f"<code>{user_id}</code> {'убран из чёрного списка' if ok else 'не был в списке'}")
+        existed = await svc.db.execute("DELETE FROM blacklist WHERE user_id = ?", (uid,)) > 0
+        await reply_owner(message, T.unblocked(uid, existed))
 
     @router.message(Command("blacklist"))
     @safe_handler
-    async def cmd_blacklist(message: Message, db: Database) -> None:
-        rows = await db.fetchall(
+    async def cmd_blacklist(message: Message, svc: Services) -> None:
+        rows = await svc.db.fetchall(
             "SELECT b.user_id, c.first_name, c.last_name, c.username FROM blacklist b "
-            "LEFT JOIN contacts c ON c.user_id = b.user_id ORDER BY b.created_at DESC"
-        )
-        if not rows:
-            await reply_owner(message, "чёрный список пуст")
+            "LEFT JOIN contacts c ON c.user_id = b.user_id ORDER BY b.created_at DESC")
+        await reply_owner(message, T.blacklist(
+            [T.person(r["first_name"], r["last_name"], r["username"], r["user_id"]) for r in rows]))
+
+    # ---------- contacts (DM versions of chat commands) ----------
+
+    @router.message(Command(*DM_TAG_COMMANDS.keys()))
+    @safe_handler
+    async def cmd_dm_tag(message: Message, command: CommandObject, svc: Services) -> None:
+        uid, _ = await target(svc, command.args or "")
+        if uid is None:
+            await reply_owner(message, T.contact_unknown())
             return
-        lines = ["чёрный список:"] + [
-            "• " + user_label(r["user_id"], r["first_name"], r["last_name"], r["username"]) for r in rows
-        ]
-        await reply_owner(message, "\n".join(lines))
+        tag, on = DM_TAG_COMMANDS[command.command.lower()]
+        await reply_owner(message, (await set_tag(svc, uid, tag, on))[1])
+
+    @router.message(Command("tag", "untag"))
+    @safe_handler
+    async def cmd_dm_custom_tag(message: Message, command: CommandObject, svc: Services) -> None:
+        uid, rest = await target(svc, command.args or "")
+        if uid is None:
+            await reply_owner(message, T.contact_unknown())
+            return
+        tag = normalize_tag(rest)
+        if tag is None:
+            await reply_owner(message, T.tag_bad())
+            return
+        await reply_owner(message, (await set_tag(svc, uid, tag, command.command.lower() == "tag"))[1])
+
+    @router.message(Command("note"))
+    @safe_handler
+    async def cmd_note(message: Message, command: CommandObject, svc: Services) -> None:
+        uid, rest = await target(svc, command.args or "")
+        if uid is None:
+            await reply_owner(message, T.contact_unknown())
+            return
+        await reply_owner(message, await add_note(svc, uid, rest))
+
+    @router.message(Command("card"))
+    @safe_handler
+    async def cmd_card(message: Message, command: CommandObject, svc: Services) -> None:
+        uid, _ = await target(svc, command.args or "")
+        if uid is None:
+            await reply_owner(message, T.contact_unknown())
+            return
+        text, markup = await S.card(svc, uid)
+        await message.answer(text, reply_markup=markup)
+
+    @router.message(Command("reset"))
+    @safe_handler
+    async def cmd_reset(message: Message, command: CommandObject, svc: Services) -> None:
+        uid, _ = await target(svc, command.args or "")
+        if uid is None:
+            await reply_owner(message, T.contact_unknown())
+            return
+        await reply_owner(message, await reset_contact(svc, uid))
+
+    # ---------- unanswered / stats / search ----------
+
+    @router.message(Command("unanswered"))
+    @safe_handler
+    async def cmd_unanswered(message: Message, svc: Services) -> None:
+        await send_unanswered(message, svc)
+
+    @router.message(Command("set_unanswered"))
+    @safe_handler
+    async def cmd_set_unanswered(message: Message, command: CommandObject, svc: Services) -> None:
+        try:
+            hours = float((command.args or "").replace(",", ".").strip())
+            if not 1 <= hours <= 168:
+                raise ValueError
+        except ValueError:
+            await reply_owner(message, T.unanswered_bad())
+            return
+        await svc.prefs.set_unanswered_hours(hours)
+        await reply_owner(message, T.unanswered_set(hours))
+
+    @router.message(Command("stats"))
+    @safe_handler
+    async def cmd_stats(message: Message, command: CommandObject, svc: Services) -> None:
+        period = (command.args or "today").strip().lower()
+        if period not in PERIODS:
+            await reply_owner(message, T.stats_bad())
+            return
+        text, markup = await S.stats(svc, period)
+        await message.answer(text, reply_markup=markup)
+
+    @router.message(Command("search"))
+    @safe_handler
+    async def cmd_search(message: Message, command: CommandObject, svc: Services) -> None:
+        query = (command.args or "").strip()
+        if not query:
+            await reply_owner(message, T.search_bad())
+            return
+        tz = svc.prefs.zone
+        rows = await svc.export.search(query)
+        await reply_owner(message, T.search(query, [
+            (T.person(r["first_name"], r["last_name"], r["username"]), fmt_ts(r["date"], tz), r["text"] or "",
+             bool(r["deleted_at"])) for r in rows]))
+
+    # ---------- export / backup ----------
+
+    @router.message(Command("export"))
+    @safe_handler
+    async def cmd_export(message: Message, command: CommandObject, svc: Services) -> None:
+        args = (command.args or "").split()
+        if not args:
+            text, markup = await S.export_pick(svc)
+            await message.answer(text, reply_markup=markup)
+            return
+        uid = await svc.contacts.resolve(args[0])
+        fmt = args[1].lower() if len(args) > 1 else "html"
+        if uid is None or fmt not in FORMATS:
+            await reply_owner(message, T.export_bad())
+            return
+        result = await svc.export.export_chat(uid, fmt)
+        if result is None:
+            await reply_owner(message, T.export_empty())
+            return
+        data, filename, count = result
+        label = (await svc.contacts.get(uid)).label
+        await message.answer_document(BufferedInputFile(data, filename), caption=T.export_caption(label, count, fmt))
+
+    @router.message(Command("backup"))
+    @safe_handler
+    async def cmd_backup(message: Message, svc: Services) -> None:
+        panel = await reply_owner(message, T.backup_started())
+        try:
+            files, split = await svc.backup.run()
+            text = T.backup_done(files, split)
+        except Exception:
+            logger.exception("Backup failed")
+            text = T.backup_failed()
+        if panel:
+            await svc.bot.edit_message_text(text=text, chat_id=panel.chat.id, message_id=panel.message_id)
+
+    @router.message(Command("backup_auto"))
+    @safe_handler
+    async def cmd_backup_auto(message: Message, command: CommandObject, svc: Services) -> None:
+        arg = (command.args or "").strip().lower()
+        if arg not in ("on", "off"):
+            await reply_owner(message, T.backup_auto_bad())
+            return
+        await svc.prefs.set_backup_auto(arg == "on")
+        await reply_owner(message, T.backup_auto_set(arg == "on"))
+
+    @router.message(F.text.startswith("/"))
+    @safe_handler
+    async def cmd_unknown(message: Message) -> None:
+        await reply_owner(message, T.unknown_cmd())
 
     return router

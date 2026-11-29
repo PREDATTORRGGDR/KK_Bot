@@ -18,10 +18,12 @@ class Config(BaseSettings):
     owner_id: int
     cache_days: int = 30
     tz: str = "Europe/Kiev"
+    max_spam: int = 30
 
     db_path: Path = Path("data/keykey.db")
     media_dir: Path = Path("media")
     log_dir: Path = Path("logs")
+    backup_dir: Path = Path("data/backups")
     log_level: str = "INFO"
     # Notify about the owner's own deleted/edited messages too (off by default: noise).
     notify_own: bool = False

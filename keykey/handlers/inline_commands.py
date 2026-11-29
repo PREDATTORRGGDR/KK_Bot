@@ -1,0 +1,190 @@
+"""Module 2 + 7: dot-commands the owner writes right inside a client chat.
+
+The bot sees them as business messages from the owner, executes, deletes the command message
+(if allowed) and confirms in the owner's DM. Tag commands are generated from tags.TAG_REGISTRY.
+"""
+from __future__ import annotations
+
+import logging
+import re
+from typing import Awaitable, Callable
+
+from aiogram.types import Message
+
+from keykey import texts as T
+from keykey.container import Services
+from keykey.services.connections import ConnectionInfo
+from keykey.services.contacts import normalize_tag
+from keykey.services.fun import TYPING_MAX, VANISH_MAX, VANISH_MIN
+from keykey.tags import TAG_REGISTRY
+from keykey.utils import notify_owner
+
+logger = logging.getLogger("keykey.inline")
+
+_CMD_RE = re.compile(r"^\.([^\s.]+)(?:\s+(.*))?$", re.S)
+_WORD_RE = re.compile(r"^[a-zа-яё_]+$")
+
+# word -> action name. Tag words come from the registry.
+ACTIONS: dict[str, str] = {
+    "заметка": "note", "note": "note",
+    "тег": "tag", "tag": "tag",
+    "снять": "untag", "untag": "untag",
+    "карточка": "card", "card": "card",
+    "сброс": "reset", "reset": "reset",
+    "спам": "spam", "spam": "spam",
+    "печатает": "typing", "typing": "typing",
+    "исчез": "vanish", "vanish": "vanish",
+    "кубик": "dice", "dice": "dice",
+    "монетка": "coin", "coin": "coin",
+}
+TAG_WORDS: dict[str, tuple[str, bool]] = {}
+for _tag, _b in TAG_REGISTRY.items():
+    TAG_WORDS.update({w: (_tag, True) for w in _b.set_cmds})
+    TAG_WORDS.update({w: (_tag, False) for w in _b.unset_cmds})
+
+# Actions that send something into the chat (need can_reply).
+SENDING = {"spam", "typing", "vanish", "dice", "coin"}
+
+
+# ───────── shared contact actions (chat, DM commands, menu buttons) ─────────
+
+async def set_tag(svc: Services, user_id: int, tag: str, on: bool) -> tuple[bool, str]:
+    """Turn a tag on/off. Returns (success, owner text)."""
+    name = (await svc.contacts.get(user_id)).name
+    behavior = TAG_REGISTRY.get(tag)
+    if on:
+        if behavior and behavior.needs_delete_all:
+            conn = await svc.connections.active()
+            if conn is None or not conn.can_delete_all:
+                return False, T.mute_needs_rights()
+        await svc.contacts.add_tag(user_id, tag)
+        return True, T.tag_on(tag, name)
+    if not await svc.contacts.remove_tag(user_id, tag):
+        return False, T.tag_absent(tag, name)
+    return True, T.tag_off(tag, name)
+
+
+async def reset_contact(svc: Services, user_id: int) -> str:
+    await svc.contacts.reset(user_id)
+    return T.reset_done((await svc.contacts.get(user_id)).name)
+
+
+async def add_note(svc: Services, user_id: int, text: str) -> str:
+    if not text.strip():
+        return T.note_hint()
+    await svc.contacts.add_note(user_id, text)
+    return T.note_added((await svc.contacts.get(user_id)).name)
+
+
+# ───────── chat command execution ─────────
+
+Handler = Callable[[Services, ConnectionInfo, int, str], Awaitable[str]]
+
+
+async def _note(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> str:
+    return await add_note(svc, chat_id, args)
+
+
+async def _tag(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> str:
+    tag = normalize_tag(args)
+    if tag is None:
+        return T.tag_bad()
+    return (await set_tag(svc, chat_id, tag, True))[1]
+
+
+async def _untag(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> str:
+    tag = normalize_tag(args)
+    if tag is None:
+        return T.tag_bad()
+    return (await set_tag(svc, chat_id, tag, False))[1]
+
+
+async def _card(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> str:
+    return await svc.contacts.card_text(chat_id)
+
+
+async def _reset(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> str:
+    return await reset_contact(svc, chat_id)
+
+
+async def _spam(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> str:
+    limit = svc.prefs.max_spam
+    parts = args.split(maxsplit=1)
+    if len(parts) < 2 or not parts[0].isdigit() or not 1 <= int(parts[0]) <= limit or not parts[1].strip():
+        return T.spam_hint(limit)
+    count = int(parts[0])
+    name = (await svc.contacts.get(chat_id)).name
+    sent = await svc.fun.spam(conn, chat_id, count, parts[1])
+    return T.spam_done(sent, name) if sent == count else T.spam_partial(sent, count, name)
+
+
+async def _typing(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> str:
+    if not args.strip().isdigit() or not 1 <= int(args) <= TYPING_MAX:
+        return T.typing_hint()
+    seconds = int(args)
+    await svc.fun.typing(conn, chat_id, seconds)
+    return T.typing_done(seconds, (await svc.contacts.get(chat_id)).name)
+
+
+async def _vanish(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> str:
+    parts = args.split(maxsplit=1)
+    if len(parts) < 2 or not parts[0].isdigit() or not VANISH_MIN <= int(parts[0]) <= VANISH_MAX or not parts[1].strip():
+        return T.vanish_hint()
+    seconds = int(parts[0])
+    await svc.fun.vanish(conn, chat_id, seconds, parts[1])
+    return T.vanish_done(seconds, (await svc.contacts.get(chat_id)).name)
+
+
+async def _dice(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> str:
+    await svc.fun.dice(conn, chat_id)
+    return T.dice_done((await svc.contacts.get(chat_id)).name)
+
+
+async def _coin(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> str:
+    side = await svc.fun.coin(conn, chat_id, T.COIN_SIDES)
+    return T.coin_done(side, (await svc.contacts.get(chat_id)).name)
+
+
+HANDLERS: dict[str, Handler] = {
+    "note": _note, "tag": _tag, "untag": _untag, "card": _card, "reset": _reset,
+    "spam": _spam, "typing": _typing, "vanish": _vanish, "dice": _dice, "coin": _coin,
+}
+
+
+async def handle_chat_command(message: Message, conn: ConnectionInfo, svc: Services) -> bool:
+    """Process an owner's '.command' in a business chat. Returns True if the text looked like a command."""
+    if message.sender_business_bot is not None:
+        return False  # our own sends (e.g. .спам copies) are never commands
+    text = (message.text or "").strip()
+    m = _CMD_RE.match(text)
+    if not m:
+        return False
+    word, args = m.group(1).lower(), (m.group(2) or "").strip()
+    chat_id = message.chat.id
+
+    if word in TAG_WORDS:
+        tag, on = TAG_WORDS[word]
+        reply = (await set_tag(svc, chat_id, tag, on))[1]
+    elif word in ACTIONS:
+        action = ACTIONS[word]
+        if action in SENDING and not conn.can_reply:
+            reply = T.no_reply_right()
+        else:
+            try:
+                reply = await HANDLERS[action](svc, conn, chat_id, args)
+            except Exception:
+                logger.exception("Chat command .%s failed", word)
+                reply = T.send_failed()
+    else:
+        if not _WORD_RE.match(word):
+            return False  # '.5', '.ok)' etc.: ordinary text
+        await notify_owner(svc.bot, svc.config, T.unknown_cmd())
+        return True
+
+    if conn.can_delete:
+        if not await svc.archive.bot_delete(conn, chat_id, [message.message_id], "command"):
+            reply += T.command_left()
+    else:
+        reply += T.command_left()
+    await notify_owner(svc.bot, svc.config, reply)
+    return True

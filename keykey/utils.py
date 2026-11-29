@@ -22,7 +22,6 @@ from aiogram.types import Message
 
 from keykey.config import Config
 
-PREFIX = "🔑 keykey:"
 TG_TEXT_LIMIT = 4096
 TG_CAPTION_LIMIT = 1024
 
@@ -89,8 +88,8 @@ def yes_no(flag: bool) -> str:
 
 
 async def notify_owner(bot: Bot, config: Config, text: str, **kwargs: Any) -> Message | None:
-    """Send a message to the owner. Always prefixed with '🔑 keykey:'."""
-    body = truncate(f"{PREFIX} {text}", TG_TEXT_LIMIT)
+    """Send a ready text (built in texts.py) to the owner."""
+    body = truncate(text, TG_TEXT_LIMIT)
     try:
         return await bot.send_message(config.owner_id, body, **kwargs)
     except TelegramForbiddenError:
@@ -103,7 +102,7 @@ async def notify_owner(bot: Bot, config: Config, text: str, **kwargs: Any) -> Me
 async def reply_owner(message: Message, text: str, **kwargs: Any) -> Message | None:
     """Answer the owner in the private chat with the bot."""
     try:
-        return await message.answer(truncate(f"{PREFIX} {text}", TG_TEXT_LIMIT), **kwargs)
+        return await message.answer(truncate(text, TG_TEXT_LIMIT), **kwargs)
     except Exception:
         logger.exception("Failed to answer owner")
         return None

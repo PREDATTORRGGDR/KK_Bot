@@ -9,6 +9,8 @@ from aiogram.types import Message
 
 from keykey.config import Config
 from keykey.db import Database
+from keykey.prefs import Prefs
+from keykey.services.archive import ArchiveService
 from keykey.services.connections import ConnectionInfo
 from keykey.services.modes import ModesService
 from keykey.tags import get_contact_tags, has_flag
@@ -20,11 +22,14 @@ logger = logging.getLogger("keykey.autoreply")
 class AutoReplyService:
     """Decides whether to answer and sends the reply through the business connection."""
 
-    def __init__(self, db: Database, bot: Bot, config: Config, modes: ModesService) -> None:
+    def __init__(self, db: Database, bot: Bot, config: Config, modes: ModesService, prefs: Prefs,
+                 archive: ArchiveService) -> None:
         self.db = db
         self.bot = bot
         self.config = config
         self.modes = modes
+        self.prefs = prefs
+        self.archive = archive
         self._lock = asyncio.Lock()
 
     async def is_blacklisted(self, user_id: int) -> bool:
@@ -36,7 +41,7 @@ class AutoReplyService:
         chat_id = message.chat.id
         if user is None or user.id == self.config.owner_id or user.is_bot or message.sender_business_bot:
             return False
-        if not (conn.can_reply and conn.is_enabled):
+        if not (self.prefs.autoreply_on and conn.can_reply and conn.is_enabled):
             return False
         if await self.is_blacklisted(user.id):
             return False
@@ -62,7 +67,7 @@ class AutoReplyService:
                 (chat_id, now),
             )
         try:
-            await self.bot.send_message(chat_id, text, business_connection_id=conn.id, parse_mode=None)
+            sent = await self.bot.send_message(chat_id, text, business_connection_id=conn.id, parse_mode=None)
         except Exception:
             logger.exception("Autoreply to %s failed", chat_id)
             if last is None:
@@ -70,6 +75,10 @@ class AutoReplyService:
             else:
                 await self.db.execute("UPDATE autoreply_log SET last_sent_at = ? WHERE chat_id = ?", (int(last), chat_id))
             return False
+        try:
+            await self.archive.save(sent, conn.id, outgoing=True, via_bot=True)
+        except Exception:
+            logger.exception("Cannot archive autoreply")
         await self.db.log_event("autoreply", chat_id, now)
         logger.info("Autoreply (%s) sent to %s", mode, chat_id)
         return True

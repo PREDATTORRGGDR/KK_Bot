@@ -1,6 +1,8 @@
 """Tag registry: the behaviour of every special tag lives here.
 
-A new tag = one new line in TAG_REGISTRY. Tags not in the registry are plain labels.
+A new tag = one new line in TAG_REGISTRY (chat commands .<set> / .<unset> are generated from it,
+DM commands /<tag> <user> too). Tags not in the registry are plain labels (.тег / .снять).
+Confirmation texts for tags live in texts.TAG_TEXTS (optional; a generic text is used otherwise).
 """
 from __future__ import annotations
 
@@ -11,30 +13,43 @@ from keykey.db import Database
 
 @dataclass(frozen=True, slots=True)
 class TagBehavior:
-    """Flags a tag switches on for a contact."""
+    """Flags a tag switches on for a contact + its chat commands."""
 
-    description: str
+    icon: str
+    set_cmds: tuple[str, ...] = ()
+    unset_cmds: tuple[str, ...] = ()
     no_autoreply: bool = False     # never send autoreplies
     silent: bool = False           # no pushes to the owner (archive still works)
     vip_push: bool = False         # push to owner on every incoming message
-    hide_unanswered: bool = False  # excluded from /unanswered
-    hide_digest: bool = False      # excluded from the unanswered digest
+    hide_unanswered: bool = False  # excluded from /unanswered and the digest
     keep_cache: bool = False       # cache/media cleanup skips this chat
+    purge: bool = False            # delete every new incoming message right after archiving
+    needs_delete_all: bool = False  # requires the "delete any messages" right
 
 
 TAG_REGISTRY: dict[str, TagBehavior] = {
-    "spam":   TagBehavior("спам: без автоответа и уведомлений, архив тихо",
-                          no_autoreply=True, silent=True, hide_unanswered=True, hide_digest=True),
-    "mute":   TagBehavior("без пушей; виден в дайджесте и статистике", silent=True, hide_unanswered=True),
-    "vip":    TagBehavior("мгновенный пуш на каждое сообщение", vip_push=True, keep_cache=True),
-    "ignore": TagBehavior("без автоответа, уведомления работают", no_autoreply=True),
-    "keep":   TagBehavior("не удалять кэш и медиа при автоочистке", keep_cache=True),
+    "quiet":  TagBehavior("🤫", ("тихо", "quiet"), ("громко", "loud"),
+                          no_autoreply=True, silent=True, hide_unanswered=True),
+    "mute":   TagBehavior("🔇", ("мут", "mute"), ("размут", "unmute"),
+                          no_autoreply=True, silent=True, hide_unanswered=True, purge=True, needs_delete_all=True),
+    "vip":    TagBehavior("⭐", ("вип", "vip"), ("невип", "unvip"), vip_push=True, keep_cache=True),
+    "ignore": TagBehavior("🚫", ("игнор", "ignore"), ("неигнор", "unignore"), no_autoreply=True),
+    "keep":   TagBehavior("📌", keep_cache=True),
 }
 
 
 def has_flag(tags: set[str], flag: str) -> bool:
     """True if any of the contact's tags enables `flag`."""
     return any(getattr(TAG_REGISTRY.get(tag), flag, False) for tag in tags)
+
+
+def tags_with(flag: str) -> list[str]:
+    return [name for name, b in TAG_REGISTRY.items() if getattr(b, flag)]
+
+
+def tag_icon(tag: str) -> str:
+    b = TAG_REGISTRY.get(tag)
+    return b.icon if b else "#"
 
 
 async def get_contact_tags(db: Database, user_id: int) -> set[str]:

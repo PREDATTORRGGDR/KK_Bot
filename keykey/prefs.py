@@ -1,0 +1,124 @@
+"""Owner preferences editable from the menu. Stored in `settings`, defaults come from .env."""
+from __future__ import annotations
+
+import re
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from keykey.config import Config
+from keykey.db import Database
+
+_HM_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
+_KEY = "pref."
+
+
+def parse_hm(value: str) -> str | None:
+    """'9:00' -> '09:00'; None if invalid."""
+    m = _HM_RE.match(value.strip())
+    return f"{int(m.group(1)):02d}:{m.group(2)}" if m else None
+
+
+def parse_times(value: str) -> list[str] | None:
+    """'09:00, 21:00' -> ['09:00', '21:00']; None if any item is invalid."""
+    items = [x for x in re.split(r"[,\s;]+", value.strip()) if x]
+    parsed = [parse_hm(x) for x in items]
+    if not parsed or any(p is None for p in parsed) or len(parsed) > 6:
+        return None
+    return sorted(set(p for p in parsed if p))
+
+
+def valid_tz(value: str) -> bool:
+    try:
+        ZoneInfo(value.strip())
+        return True
+    except (ZoneInfoNotFoundError, ValueError):
+        return False
+
+
+class Prefs:
+    """In-memory cache of preferences; setters persist to DB immediately."""
+
+    def __init__(self, db: Database, config: Config) -> None:
+        self.db = db
+        self.config = config
+        self._v: dict[str, str] = {}
+
+    async def load(self) -> None:
+        rows = await self.db.fetchall("SELECT key, value FROM settings WHERE key LIKE 'pref.%'")
+        self._v = {r["key"][len(_KEY):]: r["value"] for r in rows}
+
+    async def _set(self, key: str, value: str) -> None:
+        await self.db.set_setting(_KEY + key, value)
+        self._v[key] = value
+
+    # ---------- values ----------
+
+    @property
+    def tz(self) -> str:
+        value = self._v.get("tz", self.config.tz)
+        return value if valid_tz(value) else self.config.tz
+
+    @property
+    def zone(self) -> ZoneInfo:
+        return ZoneInfo(self.tz)
+
+    @property
+    def cache_days(self) -> int:
+        return int(self._v.get("cache_days", self.config.cache_days))
+
+    @property
+    def max_spam(self) -> int:
+        return int(self._v.get("max_spam", self.config.max_spam))
+
+    @property
+    def unanswered_hours(self) -> float:
+        return float(self._v.get("unanswered_hours", "3"))
+
+    @property
+    def digest_times(self) -> list[str]:
+        raw = self._v.get("digest_times", "09:00,21:00")
+        return [t for t in raw.split(",") if t]
+
+    @property
+    def backup_auto(self) -> bool:
+        return self._v.get("backup_auto", "1") == "1"
+
+    @property
+    def backup_time(self) -> str:
+        return self._v.get("backup_time", "04:00")
+
+    @property
+    def notify_edits(self) -> bool:
+        return self._v.get("notify_edits", "1") == "1"
+
+    @property
+    def autoreply_on(self) -> bool:
+        return self._v.get("autoreply_on", "1") == "1"
+
+    # ---------- setters ----------
+
+    async def set_tz(self, value: str) -> None:
+        await self._set("tz", value.strip())
+
+    async def set_cache_days(self, days: int) -> None:
+        await self._set("cache_days", str(days))
+
+    async def set_max_spam(self, value: int) -> None:
+        await self._set("max_spam", str(value))
+
+    async def set_unanswered_hours(self, hours: float) -> None:
+        await self._set("unanswered_hours", f"{hours:g}")
+
+    async def set_digest_times(self, times: list[str]) -> None:
+        await self._set("digest_times", ",".join(times))
+
+    async def set_backup_auto(self, on: bool) -> None:
+        await self._set("backup_auto", "1" if on else "0")
+
+    async def set_backup_time(self, hm: str) -> None:
+        await self._set("backup_time", hm)
+
+    async def set_notify_edits(self, on: bool) -> None:
+        await self._set("notify_edits", "1" if on else "0")
+
+    async def set_autoreply_on(self, on: bool) -> None:
+        await self._set("autoreply_on", "1" if on else "0")
