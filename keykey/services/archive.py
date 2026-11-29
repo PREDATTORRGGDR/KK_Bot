@@ -113,7 +113,10 @@ class ArchiveService:
         path = await self.download(message.chat.id, message.message_id, media) if media else None
         await self.db.execute(
             "INSERT INTO messages (connection_id, chat_id, message_id, sender_id, is_outgoing, msg_type, text, "
-            "file_id, file_unique_id, media_path, date, via_bot) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "file_id, file_unique_id, media_path, date, via_bot, deleted_by_bot, deleted_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+            "EXISTS(SELECT 1 FROM bot_deleted b WHERE b.chat_id = ?2 AND b.message_id = ?3), "
+            "(SELECT b.created_at FROM bot_deleted b WHERE b.chat_id = ?2 AND b.message_id = ?3)) "
             "ON CONFLICT(chat_id, message_id) DO UPDATE SET via_bot = MAX(messages.via_bot, excluded.via_bot)",
             (connection_id, message.chat.id, message.message_id,
              sender.id if sender else (self.config.owner_id if is_out else None), int(is_out),
@@ -141,34 +144,45 @@ class ArchiveService:
 
     # ---------- bot-side deletion ----------
 
-    async def bot_delete(self, conn: ConnectionInfo, chat_id: int, message_ids: list[int], reason: str) -> bool:
-        """Delete messages in a business chat. Marks them in bot_deleted BEFORE the API call,
-        so the resulting deleted_business_messages update is ignored. Rolls back on failure."""
+    async def mark_bot_deleted(self, chat_id: int, message_ids: list[int], reason: str) -> int:
+        """Record a bot deletion BEFORE the API call, so the resulting deleted_business_messages
+        update is ignored. Returns the mark timestamp (needed to roll back)."""
         ts = now_ts()
         for mid in message_ids:
-            await self.db.execute(
+            await self.db.conn.execute(
                 "INSERT OR IGNORE INTO bot_deleted (chat_id, message_id, reason, created_at) VALUES (?, ?, ?, ?)",
                 (chat_id, mid, reason, ts),
             )
-            await self.db.execute(
+            await self.db.conn.execute(
                 "UPDATE messages SET deleted_by_bot = 1, deleted_at = COALESCE(deleted_at, ?) "
                 "WHERE chat_id = ? AND message_id = ?",
                 (ts, chat_id, mid),
             )
+        await self.db.conn.commit()
+        return ts
+
+    async def delete_marked(self, conn: ConnectionInfo, chat_id: int, message_ids: list[int], ts: int) -> bool:
+        """API call for messages already marked; rolls the mark back on failure."""
         try:
             await self.bot.delete_business_messages(business_connection_id=conn.id, message_ids=message_ids)
             return True
         except Exception as exc:
-            logger.warning("delete_business_messages %s/%s (%s) failed: %s", chat_id, message_ids, reason, exc)
+            logger.warning("delete_business_messages %s/%s failed: %s", chat_id, message_ids, exc)
             for mid in message_ids:
-                await self.db.execute("DELETE FROM bot_deleted WHERE chat_id = ? AND message_id = ? AND created_at = ?",
-                                      (chat_id, mid, ts))
-                await self.db.execute(
+                await self.db.conn.execute(
+                    "DELETE FROM bot_deleted WHERE chat_id = ? AND message_id = ? AND created_at = ?", (chat_id, mid, ts))
+                await self.db.conn.execute(
                     "UPDATE messages SET deleted_by_bot = 0, deleted_at = NULL "
                     "WHERE chat_id = ? AND message_id = ? AND deleted_at = ?",
                     (chat_id, mid, ts),
                 )
+            await self.db.conn.commit()
             return False
+
+    async def bot_delete(self, conn: ConnectionInfo, chat_id: int, message_ids: list[int], reason: str) -> bool:
+        """Delete messages in a business chat (mark first, then API call)."""
+        ts = await self.mark_bot_deleted(chat_id, message_ids, reason)
+        return await self.delete_marked(conn, chat_id, message_ids, ts)
 
     async def purge(self, message: Message, conn: ConnectionInfo) -> bool:
         """Mute: the message is already archived (with media); now delete it from the chat."""

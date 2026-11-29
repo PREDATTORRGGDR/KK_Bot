@@ -5,6 +5,7 @@ The bot sees them as business messages from the owner, executes, deletes the com
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from typing import Awaitable, Callable
@@ -198,6 +199,20 @@ async def handle_chat_command(message: Message, conn: ConnectionInfo, svc: Servi
         return False
     word, args = m.group(1).lower(), (m.group(2) or "").strip()
     chat_id = message.chat.id
+    if word not in TAG_WORDS and word not in ACTIONS:
+        if not _WORD_RE.match(word):
+            return False  # '.5', '.ok)' etc.: ordinary text
+        await notify_owner(svc.bot, svc.config, T.unknown_cmd())
+        return True
+
+    # Delete the command message FIRST: mark it (ms, local DB), send the delete request, and only
+    # then run the action in parallel, so the command disappears as fast as Telegram allows.
+    deleting = None
+    if conn.can_delete:
+        ids = [message.message_id]
+        ts = await svc.archive.mark_bot_deleted(chat_id, ids, "command")
+        deleting = asyncio.create_task(svc.archive.delete_marked(conn, chat_id, ids, ts))
+        await asyncio.sleep(0)  # let the delete request leave before the action starts
 
     if word in TAG_WORDS:
         tag, on = TAG_WORDS[word]
@@ -212,16 +227,8 @@ async def handle_chat_command(message: Message, conn: ConnectionInfo, svc: Servi
             except Exception:
                 logger.exception("Chat command .%s failed", word)
                 reply = T.send_failed()
-    else:
-        if not _WORD_RE.match(word):
-            return False  # '.5', '.ok)' etc.: ordinary text
-        await notify_owner(svc.bot, svc.config, T.unknown_cmd())
-        return True
 
-    if conn.can_delete:
-        if not await svc.archive.bot_delete(conn, chat_id, [message.message_id], "command"):
-            reply += T.command_left()
-    else:
+    if deleting is None or not await deleting:
         reply += T.command_left()
     await notify_owner(svc.bot, svc.config, reply)
     return True

@@ -17,6 +17,13 @@ from keykey.utils import notify_owner, safe_handler
 logger = logging.getLogger("keykey.business")
 
 
+async def _save(svc: Services, message: Message, connection_id: str) -> None:
+    try:
+        await svc.archive.save(message, connection_id)
+    except Exception:
+        logger.exception("Archive save failed for %s/%s", message.chat.id, message.message_id)
+
+
 def get_router(config: Config) -> Router:
     router = Router(name="business")
 
@@ -37,15 +44,18 @@ def get_router(config: Config) -> Router:
         conn = await svc.connections.get(message.business_connection_id)
         if conn is None:
             return
-        try:
-            await svc.archive.save(message, conn.id)  # always first: cache before anything else
-        except Exception:
-            logger.exception("Archive save failed for %s/%s", message.chat.id, message.message_id)
-
         sender = message.from_user
-        if sender and sender.id == config.owner_id:
-            if (message.text or "").startswith("."):
+        is_owner = bool(sender and sender.id == config.owner_id)
+        if is_owner and (message.text or "").startswith("."):
+            # Owner's command: delete it first (fastest possible), archive right after.
+            try:
                 await handle_chat_command(message, conn, svc)
+            finally:
+                await _save(svc, message, conn.id)
+            return
+
+        await _save(svc, message, conn.id)  # cache before anything else (mute purge relies on it)
+        if is_owner:
             return
 
         tags = await svc.contacts.tags(message.chat.id)

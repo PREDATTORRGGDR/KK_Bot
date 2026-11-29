@@ -354,6 +354,17 @@ async def main():
     assert not session.of(SendMessage, n)
     ok("B7) unknown .command -> hint; '...text' ignored")
 
+    # command deletion is the very first Telegram call; archive row is flagged as bot-deleted
+    for i, cmd in enumerate((".кубик", ".карточка", ".вип", ".невип")):
+        n = len(session.calls)
+        await feed(business_message=bmsg(300 + i, OWNER, cmd))
+        first = session.calls[n]
+        assert isinstance(first, DeleteBusinessMessages) and first.message_ids == [300 + i], (cmd, type(first).__name__)
+        row = await db.fetchone("SELECT deleted_by_bot, deleted_at FROM messages WHERE chat_id = ? AND message_id = ?",
+                                (CLIENT, 300 + i))
+        assert row and row["deleted_by_bot"] == 1 and row["deleted_at"], (cmd, dict(row) if row else None)
+    ok("speed) command message deleted as the first API call, archived with deleted_by_bot=1")
+
     # 7) fun
     n = len(session.calls)
     await feed(business_message=bmsg(90, OWNER, ".кубик"))
