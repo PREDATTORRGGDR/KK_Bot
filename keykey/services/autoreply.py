@@ -35,6 +35,17 @@ class AutoReplyService:
     async def is_blacklisted(self, user_id: int) -> bool:
         return await self.db.fetchone("SELECT 1 FROM blacklist WHERE user_id = ?", (user_id,)) is not None
 
+    async def owner_wrote(self, message: Message) -> None:
+        """The owner talks to this person: the cooldown starts over from this message."""
+        if message.sender_business_bot is not None or message.is_from_offline:
+            return  # the bot's own sends and Telegram's automatic greetings are not the owner talking
+        async with self._lock:
+            await self.db.execute(
+                "INSERT INTO autoreply_log (chat_id, last_sent_at) VALUES (?, ?) "
+                "ON CONFLICT(chat_id) DO UPDATE SET last_sent_at = MAX(last_sent_at, excluded.last_sent_at)",
+                (message.chat.id, int(message.date.timestamp())),
+            )
+
     async def maybe_reply(self, message: Message, conn: ConnectionInfo) -> bool:
         """Send an autoreply if every rule allows it. Returns True if sent."""
         user = message.from_user

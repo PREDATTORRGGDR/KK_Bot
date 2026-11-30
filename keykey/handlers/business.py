@@ -10,7 +10,7 @@ from keykey import texts as T
 from keykey.config import Config
 from keykey.container import Services
 from keykey.handlers.inline_commands import (auto_rescue, handle_chat_command, handle_rescue, is_rescue_dot,
-                                             vanish_media)
+                                             owner_talks, vanish_media)
 from keykey.services.media import message_text
 from keykey.tags import has_flag
 from keykey.utils import fmt_ts, notify_owner, safe_handler
@@ -53,12 +53,13 @@ def get_router(config: Config) -> Router:
                 if is_rescue_dot(message):
                     await handle_rescue(message, conn, svc)
                 elif not await handle_chat_command(message, conn, svc):
-                    await svc.dnd.owner_wrote(message)  # «...ладно» and the like: ordinary text
+                    await owner_talks(svc, message)  # «...ладно» and the like: ordinary text
             finally:
                 await _save(svc, message, conn.id)
             return
 
         if is_owner:
+            await svc.autoreply.owner_wrote(message)  # first: saving big media takes a while
             await vanish_media(message, conn, svc)  # before saving: album parts are handled concurrently
         await _save(svc, message, conn.id)  # cache before anything else (mute purge relies on it)
         if is_owner:

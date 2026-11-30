@@ -310,6 +310,12 @@ async def handle_chat_command(message: Message, conn: ConnectionInfo, svc: Servi
     return True
 
 
+async def owner_talks(svc: Services, message: Message) -> None:
+    """The owner wrote to this person: no autoreply for the cooldown, no «не беспокоить» deleting."""
+    await svc.autoreply.owner_wrote(message)
+    await svc.dnd.owner_wrote(message)
+
+
 async def send_template(message: Message, conn: ConnectionInfo, svc: Services, template: Template,
                         deleting: asyncio.Task[bool] | None) -> None:
     """«.название»: send the saved text (as a reply if the command was one). Silent unless something failed."""
@@ -320,7 +326,7 @@ async def send_template(message: Message, conn: ConnectionInfo, svc: Services, t
         reply = message.reply_to_message
         try:
             await svc.templates.send(conn, message.chat.id, template.text, reply.message_id if reply else None)
-            await svc.dnd.owner_wrote(message)  # the owner is answering this person
+            await owner_talks(svc, message)  # the owner is answering this person
         except Exception:
             logger.exception("Template .%s failed", template.name)
             problems.append(T.send_failed())

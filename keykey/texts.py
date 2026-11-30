@@ -881,7 +881,8 @@ def long_replies(replies: Sequence[tuple[str, str, bool]]) -> list[str]:
 def reply_screen(replies: Sequence[tuple[str, str, bool]], current: str, cooldown: float, enabled: bool) -> str:
     limits = reply_limits(replies)
     lines = [head("✏️", "Тексты автоответа"), "",
-             f"Автоответ: {on_off(enabled)} · раз в {cooldown:g} ч на человека", ""]
+             f"Автоответ: {on_off(enabled)} · раз в {cooldown:g} ч на человека",
+             f"<i>Написал человеку сам: молчит {cooldown:g} ч после твоего сообщения.</i>", ""]
     for mode, text, on in replies:
         if mode == "off":
             continue
@@ -926,7 +927,7 @@ def toggle_bad() -> str:
 
 
 def cooldown_set(hours: float) -> str:
-    return ok(f"Один автоответ человеку раз в {hours:g} ч")
+    return ok(f"Один автоответ человеку раз в {hours:g} ч. Столько же он молчит после твоего сообщения")
 
 
 def cooldown_bad() -> str:

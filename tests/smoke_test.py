@@ -754,6 +754,56 @@ async def guide_check(svc, session, feed, press, om):
     ok("guide: .гайд / .guide / /guide open the contents; «Раздел ›» walks all pages; the word is reserved")
 
 
+async def cooldown_check(svc, session, feed, press, om):
+    """The owner's own message starts the autoreply cooldown over."""
+    db = svc.db
+    await svc.contacts.reset(CLIENT)
+    await db.execute("DELETE FROM blacklist")
+    await db.execute("DELETE FROM autoreply_log")
+    await svc.dnd.set_on(False)
+    await svc.prefs.set_autoreply_on(True)
+    await db.execute("UPDATE mode_schedule SET mode = 'busy'")
+    await svc.modes.set_mode("busy")
+    await svc.modes.set_reply_text("busy", "обычный автоответ")
+    await svc.modes.set_reply_enabled("busy", True)
+    await svc.modes.set_cooldown_hours(24)
+    ids = iter(range(95000, 96000))
+
+    async def says(sender, text="эй", **kw):
+        n = len(session.calls)
+        await feed(business_message=bmsg(next(ids), sender, text, **kw))
+        return n
+
+    async def answered():
+        n = await says(CLIENT)
+        return "обычный автоответ" in [c.text for c in session.of(SendMessage, n) if c.chat_id == CLIENT]
+
+    day_passes = lambda: db.execute("UPDATE autoreply_log SET last_sent_at = last_sent_at - 90000")
+
+    await says(OWNER, "привет, ты тут?")  # the owner writes first
+    assert not await answered(), "autoreply right after the owner's message"
+    await day_passes()
+    assert await answered(), "the cooldown must end by itself"
+    assert not await answered()
+    for text in ("ещё вопрос", "...ладно", ".привет"):  # message, dot text, template
+        await day_passes()
+        await says(OWNER, text)
+        assert not await answered(), text
+    await day_passes()
+    await says(OWNER, "копия", sender_business_bot=User(id=1, is_bot=True, first_name="bot"))
+    await says(OWNER, ".вип")
+    await says(OWNER, ".невип")
+    assert await answered(), "bot sends and commands are not the owner talking"
+    ok("autoreply cooldown: starts over after the owner's message or template; ends by itself; commands ignored")
+
+    await says(OWNER, "пока")
+    await svc.modes.set_cooldown_hours(0)
+    assert await answered() and await answered(), "0 = every message"
+    await svc.modes.set_cooldown_hours(24)
+    assert not await answered()
+    ok("autoreply cooldown: 0 answers every message; a new period applies at once")
+
+
 async def migration_check():
     """4) v1 DB with data -> v2 without loss; spam/mute -> quiet."""
     path = work / "old.db"
@@ -1109,6 +1159,7 @@ async def main():
     await dnd_and_share(svc, session, feed, press, om)
     await templates_check(svc, session, feed, press, om)
     await guide_check(svc, session, feed, press, om)
+    await cooldown_check(svc, session, feed, press, om)
 
     await svc.fun.stop()
     await svc.backup.drain()

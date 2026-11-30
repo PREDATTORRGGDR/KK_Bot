@@ -228,7 +228,7 @@ python -m keykey.main
 | `/pass`, `/unpass` `<user_id\|@username>` | исключения из «не беспокоить» |
 | `/mode [work\|sleep\|busy\|off]` | режим автоответчика |
 | `/set_reply <режим> <текст>`, `/show_reply`, `/toggle_reply <режим> on\|off` | тексты автоответа |
-| `/set_cooldown <часы>` | один автоответ человеку за период (по умолчанию 24) |
+| `/set_cooldown <часы>` | пауза автоответа для человека (по умолчанию 24 ч): отсчёт идёт от последнего автоответа или твоего сообщения ему; 0 = на каждое |
 | `/schedule`, `/schedule add sleep 00:00-08:00`, `del <id>`, `clear`, `on\|off` | расписание режимов |
 | `/unanswered`, `/set_unanswered <часы>` | неотвеченные (порог по умолчанию 3 ч) |
 | `/stats [today\|week\|month\|all]` | статистика |
