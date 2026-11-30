@@ -7,12 +7,13 @@ from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandObject
 from aiogram.types import BotCommand, BotCommandScopeChat, BufferedInputFile, Message
 
+from keykey import keyboards as K
 from keykey import texts as T
 from keykey.config import Config
 from keykey.container import Services
 from keykey.handlers import screens as S
 from keykey.handlers.inline_commands import add_note, reset_contact, set_tag
-from keykey.handlers.menu import send_unanswered
+from keykey.handlers.menu import send_screen, send_unanswered
 from keykey.services.contacts import normalize_tag
 from keykey.services.export import FORMATS
 from keykey.services.modes import MODES, parse_range
@@ -22,13 +23,15 @@ from keykey.utils import fmt_ts, now_ts, reply_owner, safe_handler
 
 logger = logging.getLogger("keykey.owner")
 
+BACK_TO_MENU = K.only_back("menu")
+
 BOT_COMMANDS = [
     ("menu", "главное меню"), ("help", "шпаргалка"), ("status", "подключение и права"),
     ("mode", "режим автоответчика"), ("show_reply", "тексты автоответов"), ("set_reply", "текст автоответа"),
     ("set_cooldown", "период автоответа"), ("schedule", "расписание режимов"),
     ("unanswered", "неотвеченные чаты"), ("set_unanswered", "порог неотвеченных"),
     ("stats", "статистика"), ("search", "поиск по архиву"), ("export", "экспорт чата"),
-    ("backup", "бэкап сейчас"), ("backup_auto", "автобэкап вкл/выкл"),
+    ("backup", "бэкапы чатов"), ("db_backup", "копия базы сейчас"), ("info", "всё о контакте"),
     ("card", "карточка контакта"), ("mute", "мут контакта"), ("block", "в чёрный список"),
 ]
 
@@ -68,7 +71,7 @@ def get_router(config: Config) -> Router:
         chats = await svc.db.fetchval("SELECT COUNT(DISTINCT chat_id) FROM messages", default=0)
         last = fmt_ts(await svc.db.fetchval("SELECT MAX(date) FROM messages"), svc.prefs.zone)
         await reply_owner(message, T.status(conns, mode, source == "schedule", await svc.modes.cooldown_hours(),
-                                            total, chats, last))
+                                            total, chats, last), reply_markup=BACK_TO_MENU)
 
     # ---------- modes / autoreply ----------
 
@@ -78,7 +81,8 @@ def get_router(config: Config) -> Router:
         arg = (command.args or "").strip().lower()
         if not arg:
             mode, source = await svc.modes.effective_mode()
-            await reply_owner(message, T.mode_now(mode, source == "schedule", await svc.modes.manual_mode()))
+            await reply_owner(message, T.mode_now(mode, source == "schedule", await svc.modes.manual_mode()),
+                              reply_markup=BACK_TO_MENU)
             return
         if arg not in MODES:
             await reply_owner(message, T.mode_unknown())
@@ -110,8 +114,7 @@ def get_router(config: Config) -> Router:
     @router.message(Command("show_reply"))
     @safe_handler
     async def cmd_show_reply(message: Message, svc: Services) -> None:
-        text, markup = await S.reply(svc)
-        await message.answer(text, reply_markup=markup)
+        await send_screen(message, await S.reply(svc))
 
     @router.message(Command("set_cooldown"))
     @safe_handler
@@ -149,8 +152,7 @@ def get_router(config: Config) -> Router:
         elif sub:
             await reply_owner(message, T.schedule_bad())
         else:
-            text, markup = await S.schedule(svc)
-            await message.answer(text, reply_markup=markup)
+            await send_screen(message, await S.schedule(svc))
 
     # ---------- blacklist ----------
 
@@ -181,7 +183,8 @@ def get_router(config: Config) -> Router:
             "SELECT b.user_id, c.first_name, c.last_name, c.username FROM blacklist b "
             "LEFT JOIN contacts c ON c.user_id = b.user_id ORDER BY b.created_at DESC")
         await reply_owner(message, T.blacklist(
-            [T.person(r["first_name"], r["last_name"], r["username"], r["user_id"]) for r in rows]))
+            [T.person(r["first_name"], r["last_name"], r["username"], r["user_id"]) for r in rows]),
+            reply_markup=BACK_TO_MENU)
 
     # ---------- contacts (DM versions of chat commands) ----------
 
@@ -224,8 +227,16 @@ def get_router(config: Config) -> Router:
         if uid is None:
             await reply_owner(message, T.contact_unknown())
             return
-        text, markup = await S.card(svc, uid)
-        await message.answer(text, reply_markup=markup)
+        await send_screen(message, await S.card(svc, uid))
+
+    @router.message(Command("info", "dox"))
+    @safe_handler
+    async def cmd_info(message: Message, command: CommandObject, svc: Services) -> None:
+        uid, _ = await target(svc, command.args or "")
+        if uid is None:
+            await reply_owner(message, T.contact_unknown())
+            return
+        await send_screen(message, await S.info(svc, uid))
 
     @router.message(Command("reset"))
     @safe_handler
@@ -263,8 +274,7 @@ def get_router(config: Config) -> Router:
         if period not in PERIODS:
             await reply_owner(message, T.stats_bad())
             return
-        text, markup = await S.stats(svc, period)
-        await message.answer(text, reply_markup=markup)
+        await send_screen(message, await S.stats(svc, period))
 
     @router.message(Command("search"))
     @safe_handler
@@ -277,7 +287,7 @@ def get_router(config: Config) -> Router:
         rows = await svc.export.search(query)
         await reply_owner(message, T.search(query, [
             (T.person(r["first_name"], r["last_name"], r["username"]), fmt_ts(r["date"], tz), r["text"] or "",
-             bool(r["deleted_at"])) for r in rows]))
+             bool(r["deleted_at"])) for r in rows]), reply_markup=BACK_TO_MENU)
 
     # ---------- export / backup ----------
 
@@ -286,8 +296,7 @@ def get_router(config: Config) -> Router:
     async def cmd_export(message: Message, command: CommandObject, svc: Services) -> None:
         args = (command.args or "").split()
         if not args:
-            text, markup = await S.export_pick(svc)
-            await message.answer(text, reply_markup=markup)
+            await send_screen(message, await S.export_pick(svc))
             return
         uid = await svc.contacts.resolve(args[0])
         fmt = args[1].lower() if len(args) > 1 else "html"
@@ -305,25 +314,16 @@ def get_router(config: Config) -> Router:
     @router.message(Command("backup"))
     @safe_handler
     async def cmd_backup(message: Message, svc: Services) -> None:
-        panel = await reply_owner(message, T.backup_started())
-        try:
-            files, split = await svc.backup.run()
-            text = T.backup_done(files, split)
-        except Exception:
-            logger.exception("Backup failed")
-            text = T.backup_failed()
-        if panel:
-            await svc.bot.edit_message_text(text=text, chat_id=panel.chat.id, message_id=panel.message_id)
+        await send_screen(message, await S.backups(svc))
 
-    @router.message(Command("backup_auto"))
+    @router.message(Command("db_backup"))
     @safe_handler
-    async def cmd_backup_auto(message: Message, command: CommandObject, svc: Services) -> None:
-        arg = (command.args or "").strip().lower()
-        if arg not in ("on", "off"):
-            await reply_owner(message, T.backup_auto_bad())
-            return
-        await svc.prefs.set_backup_auto(arg == "on")
-        await reply_owner(message, T.backup_auto_set(arg == "on"))
+    async def cmd_db_backup(message: Message, svc: Services) -> None:
+        try:
+            await svc.db_backup.run()
+        except Exception:
+            logger.exception("Database backup failed")
+            await reply_owner(message, T.db_backup_failed())
 
     @router.message(F.text.startswith("/"))
     @safe_handler

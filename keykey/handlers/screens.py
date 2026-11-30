@@ -7,9 +7,11 @@ from keykey import keyboards as K
 from keykey import texts as T
 from keykey.container import Services
 from keykey.services.unanswered import Waiting
-from keykey.utils import fmt_ts, full_name
+from keykey.utils import full_name
 
 Screen = tuple[str, InlineKeyboardMarkup]
+
+NOTIFY_SWITCHES = (("deleted", False), ("edited", False), ("deleted", True), ("edited", True))
 
 
 def open_link(w: Waiting) -> str:
@@ -22,15 +24,14 @@ async def start(svc: Services) -> Screen:
 
 
 async def connect(svc: Services) -> Screen:
-    return T.connect_howto(), K.only_back("start")
+    return T.connect_howto(), K.connect()
 
 
 async def menu(svc: Services) -> Screen:
     mode, source = await svc.modes.effective_mode()
     conn = await svc.connections.active()
-    archived = int(await svc.db.fetchval("SELECT COUNT(*) FROM messages", default=0))
-    text = T.menu_card(mode, source == "schedule", svc.prefs.autoreply_on, await svc.unanswered.count(), archived,
-                       conn is not None, conn.rights() if conn else None)
+    text = T.menu_card(mode, source == "schedule", svc.prefs.autoreply_on, await svc.unanswered.count(),
+                       conn.rights() if conn else None)
     return text, K.menu()
 
 
@@ -44,13 +45,9 @@ async def help_block(svc: Services, key: str) -> Screen:
     return T.help_block(key), K.only_back("help")
 
 
-async def fun(svc: Services) -> Screen:
-    return T.fun_screen(), K.only_back("menu")
-
-
 async def modes(svc: Services) -> Screen:
     mode, source = await svc.modes.effective_mode()
-    return T.modes_screen(mode, source == "schedule"), K.modes(mode)
+    return T.modes_screen(mode, source == "schedule", svc.prefs.autoreply_on), K.modes(mode)
 
 
 async def schedule(svc: Services) -> Screen:
@@ -70,20 +67,38 @@ async def reply(svc: Services) -> Screen:
 
 async def contacts(svc: Services) -> Screen:
     items = await svc.contacts.recent(10)
-    rows = [(T.person(c.first_name, c.last_name, c.username), await svc.contacts.tags_line(c.user_id)) for c in items]
+    rows = []
+    for c in items:
+        tags = await svc.contacts.tags_line(c.user_id)
+        if await svc.backup.enabled(c.user_id):
+            tags = f"💾 {tags}"
+        rows.append((T.person(c.first_name, c.last_name, c.username), tags))
     return T.contacts_screen(rows), K.contacts([(c.user_id, svc.contacts.display(c)) for c in items])
 
 
 async def card(svc: Services, uid: int) -> Screen:
-    return await svc.contacts.card_text(uid), K.card(uid, await svc.contacts.tags(uid))
+    backup_on = await svc.backup.enabled(uid)
+    markup = K.card(uid, await svc.contacts.tags(uid), backup_on, await svc.backup.count(uid) > 0)
+    return await svc.contacts.card_text(uid), markup
+
+
+async def info(svc: Services, uid: int) -> Screen:
+    return await svc.contacts.info_text(uid), K.info(uid)
+
+
+async def backups(svc: Services) -> Screen:
+    rows = await svc.backup.chats()
+    items = [(r["chat_id"], full_name(r["first_name"], r["last_name"]), r["n"], bool(r["enabled"])) for r in rows[:20]]
+    return (T.backups_screen([(name, n, on) for _, name, n, on in items]),
+            K.backups([(uid, name) for uid, name, _, _ in items]))
 
 
 async def unanswered(svc: Services) -> tuple[Screen, Screen]:
     """Returns (screen with links, fallback screen with username links only)."""
     items = await svc.unanswered.list()
     hours = svc.prefs.unanswered_hours
-    text = T.unanswered([(T.person(w.first_name, w.last_name, w.username), w.waiting, T.preview_of(w.text, w.msg_type))
-                         for w in items], hours)
+    text = T.unanswered([(T.link(w.chat_id, w.first_name, w.last_name, w.username), w.waiting,
+                          T.preview_of(w.text, w.msg_type)) for w in items], hours)
     links = [(full_name(w.first_name, w.last_name), open_link(w)) for w in items]
     safe = [(full_name(w.first_name, w.last_name), open_link(w)) for w in items if w.username]
     return (text, K.unanswered(links)), (text, K.unanswered(safe))
@@ -96,12 +111,6 @@ async def stats(svc: Services, period: str) -> Screen:
     return text, K.stats(period)
 
 
-async def backup(svc: Services) -> Screen:
-    last = await svc.backup.last_backup()
-    return (T.backup_screen(svc.prefs.backup_auto, svc.prefs.backup_time, fmt_ts(last, svc.prefs.zone)),
-            K.backup(svc.prefs.backup_auto))
-
-
 async def export_pick(svc: Services) -> Screen:
     items = await svc.contacts.recent(10)
     return T.export_pick_contact(), K.export_contacts([(c.user_id, svc.contacts.display(c)) for c in items])
@@ -109,6 +118,11 @@ async def export_pick(svc: Services) -> Screen:
 
 async def settings(svc: Services) -> Screen:
     p = svc.prefs
-    return (T.settings_screen(p.digest_times, p.unanswered_hours, p.cache_days, p.max_spam, p.spam_delay, p.tz,
-                              p.notify_edits),
-            K.settings(p.notify_edits))
+    text = T.settings_screen(p.digest_times, p.unanswered_hours, p.cache_days, p.max_spam, p.spam_delay, p.tz,
+                             p.backup_time if p.backup_auto else None)
+    return text, K.settings(p.backup_auto)
+
+
+async def notifications(svc: Services) -> Screen:
+    state = [(event, own, svc.prefs.notify(event, own)) for event, own in NOTIFY_SWITCHES]
+    return T.notifications_screen(), K.notifications(state)

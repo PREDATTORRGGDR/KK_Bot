@@ -54,16 +54,14 @@ def digest_job(svc: Services):
     return job
 
 
-def backup_job(svc: Services):
+def db_backup_job(svc: Services):
     async def job() -> None:
-        if not svc.prefs.backup_auto:
-            return
         try:
-            files, split = await svc.backup.run()
-            await notify_owner(svc.bot, svc.config, T.backup_done(files, split))
+            await svc.db_backup.run()
         except Exception:
-            logger.exception("Auto backup failed")
-            await notify_owner(svc.bot, svc.config, T.backup_failed())
+            logger.exception("Database backup failed")
+            await notify_owner(svc.bot, svc.config, T.db_backup_failed())
+
     return job
 
 
@@ -110,11 +108,11 @@ async def main() -> None:
     async def digest_times() -> list[str]:
         return svc.prefs.digest_times
 
-    async def backup_times() -> list[str]:
+    async def db_backup_times() -> list[str]:
         return [svc.prefs.backup_time] if svc.prefs.backup_auto else []
 
     scheduler.daily("digest", digest_times, digest_job(svc))
-    scheduler.daily("backup", backup_times, backup_job(svc))
+    scheduler.daily("db_backup", db_backup_times, db_backup_job(svc))
     scheduler.start()
 
     await owner.set_owner_commands(bot, config)
@@ -127,6 +125,7 @@ async def main() -> None:
         logger.info("keykey stopping")
         await scheduler.stop()
         await svc.fun.stop()
+        await svc.backup.drain()
         await db.close()
         await bot.session.close()
 

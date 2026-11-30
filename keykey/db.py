@@ -155,6 +155,53 @@ MIGRATIONS: list[str] = [
     DELETE FROM contact_tags WHERE tag_id IN (SELECT id FROM tags WHERE name IN ('spam', 'mute'));
     DELETE FROM tags WHERE name IN ('spam', 'mute');
     """,
+    # v3: per-chat backup, contact profile + name history, rescued one-time media, notification toggle.
+    """
+    ALTER TABLE contacts ADD COLUMN is_premium INTEGER;
+    ALTER TABLE contacts ADD COLUMN language_code TEXT;
+    ALTER TABLE contacts ADD COLUMN phone TEXT;
+    ALTER TABLE messages ADD COLUMN rescued_at INTEGER;
+
+    CREATE TABLE contact_history (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id    INTEGER NOT NULL,
+        first_name TEXT,
+        last_name  TEXT,
+        username   TEXT,
+        seen_at    INTEGER NOT NULL
+    );
+    CREATE INDEX idx_history_user ON contact_history(user_id, id);
+    INSERT INTO contact_history (user_id, first_name, last_name, username, seen_at)
+        SELECT user_id, first_name, last_name, username, COALESCE(first_seen, last_seen, 0)
+        FROM contacts WHERE first_name IS NOT NULL;
+
+    CREATE TABLE backup_chats (
+        chat_id    INTEGER PRIMARY KEY,
+        enabled_at INTEGER NOT NULL
+    );
+    CREATE TABLE backup_messages (
+        chat_id     INTEGER NOT NULL,
+        message_id  INTEGER NOT NULL,
+        is_outgoing INTEGER NOT NULL DEFAULT 0,
+        msg_type    TEXT NOT NULL,
+        text        TEXT,
+        file        TEXT,
+        file_uid    TEXT,
+        history     TEXT,
+        date        INTEGER NOT NULL,
+        edited_at   INTEGER,
+        deleted_at  INTEGER,
+        PRIMARY KEY (chat_id, message_id)
+    );
+
+    CREATE TABLE notices (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        chat_id    INTEGER NOT NULL,
+        compact    TEXT NOT NULL,
+        expanded   TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    """,
 ]
 
 

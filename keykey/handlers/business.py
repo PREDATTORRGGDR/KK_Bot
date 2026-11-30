@@ -9,10 +9,10 @@ from aiogram.types import BusinessConnection, BusinessMessagesDeleted, Message
 from keykey import texts as T
 from keykey.config import Config
 from keykey.container import Services
-from keykey.handlers.inline_commands import handle_chat_command
-from keykey.services.archive import message_text
+from keykey.handlers.inline_commands import auto_rescue, handle_chat_command, handle_rescue, is_rescue_dot
+from keykey.services.media import message_text
 from keykey.tags import has_flag
-from keykey.utils import notify_owner, safe_handler
+from keykey.utils import fmt_ts, notify_owner, safe_handler
 
 logger = logging.getLogger("keykey.business")
 
@@ -49,13 +49,17 @@ def get_router(config: Config) -> Router:
         if is_owner and (message.text or "").startswith("."):
             # Owner's command: delete it first (fastest possible), archive right after.
             try:
-                await handle_chat_command(message, conn, svc)
+                if is_rescue_dot(message):
+                    await handle_rescue(message, conn, svc)
+                else:
+                    await handle_chat_command(message, conn, svc)
             finally:
                 await _save(svc, message, conn.id)
             return
 
         await _save(svc, message, conn.id)  # cache before anything else (mute purge relies on it)
         if is_owner:
+            await auto_rescue(message, conn, svc)
             return
 
         tags = await svc.contacts.tags(message.chat.id)
@@ -69,8 +73,11 @@ def get_router(config: Config) -> Router:
             return  # no autoreply, no pushes for muted
 
         if has_flag(tags, "vip_push") and not has_flag(tags, "silent"):
-            who = T.person(message.chat.first_name, message.chat.last_name, message.chat.username)
-            await notify_owner(svc.bot, config, T.vip(who, message_text(message)))
+            who = await svc.archive.contact_link(message.chat.id)
+            text = message_text(message)
+            sent_at = fmt_ts(int(message.date.timestamp()), svc.prefs.zone)
+            await svc.notices.send(message.chat.id, T.vip(who, text),
+                                   T.vip(who, text, T.Details(message.chat.id, sent_at, "", [])))
 
         await svc.autoreply.maybe_reply(message, conn)
 

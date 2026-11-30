@@ -3,9 +3,12 @@
 Run: python tests/smoke_test.py   (needs requirements.txt installed)
 """
 import asyncio
+import io
 import os
+import re
 import sys
 import tempfile
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -17,18 +20,22 @@ os.environ.update(BOT_TOKEN="123456:TESTTOKEN", OWNER_ID="1000", TZ="Europe/Kiev
 from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.base import BaseSession
-from aiogram.methods import (AnswerCallbackQuery, DeleteBusinessMessages, DeleteMessage, EditMessageText, GetFile,
-                             SendChatAction, SendDice, SendDocument, SendMessage, SendPhoto, SetMyCommands,
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.methods import (AnswerCallbackQuery, DeleteBusinessMessages, DeleteMessage, EditMessageCaption,
+                             EditMessageReplyMarkup, EditMessageText, GetFile, SendChatAction, SendDice, SendDocument,
+                             SendMessage, SendPhoto, SendSticker, SendVideo, SendVideoNote, SendVoice, SetMyCommands,
                              GetBusinessConnection)
-from aiogram.types import (BusinessBotRights, BusinessConnection, BusinessMessagesDeleted, CallbackQuery, Chat, Dice,
-                           File, Message, PhotoSize, Update, User)
+from aiogram.types import (BusinessBotRights, BusinessConnection, BusinessMessagesDeleted, CallbackQuery, Chat, Contact,
+                           Dice, File, FSInputFile, Message, PhotoSize, Sticker, Update, User, Video, VideoNote, Voice)
+from PIL import Image
 
 from keykey import db as dbmod
 from keykey.config import get_config
 from keykey.container import Services
 from keykey.db import Database
 from keykey.keyboards import CB
-from keykey.main import build_dispatcher, digest_job
+from keykey.services.db_backup import split_file
+from keykey.main import build_dispatcher, db_backup_job, digest_job
 from keykey.utils import RetryAfterMiddleware
 
 OWNER, CLIENT, STRANGER = 1000, 2000, 3000
@@ -43,11 +50,23 @@ def ok(msg):
     print("OK", msg)
 
 
+def picture(fmt, size):
+    buf = io.BytesIO()
+    Image.effect_noise(size, 60).convert("RGB").save(buf, fmt)
+    return buf.getvalue()
+
+
+JPEG = picture("JPEG", (2560, 1440))
+WEBP = picture("WEBP", (512, 512))
+MEDIA_SENDS = (SendPhoto, SendDocument, SendVideo, SendVoice, SendVideoNote, SendSticker)
+
+
 class FakeSession(BaseSession):
     def __init__(self):
         super().__init__()
         self.calls = []
         self.rights = FULL
+        self.documents = []  # bytes of uploaded documents (temp files are removed after sending)
 
     async def close(self):
         pass
@@ -56,14 +75,25 @@ class FakeSession(BaseSession):
         self.calls.append(method)
         chat = Chat(id=getattr(method, "chat_id", OWNER) or OWNER, type="private")
         owner = User(id=OWNER, is_bot=False, first_name="Owner")
-        if isinstance(method, (SendMessage, SendPhoto, SendDocument, EditMessageText)):
+        for attr in ("photo", "video", "voice", "video_note", "sticker", "document"):
+            if getattr(method, attr, None) == "GONE":
+                raise TelegramBadRequest(method=method, message="Bad Request: wrong file identifier")
+        if isinstance(method, GetFile) and method.file_id == "GONE":
+            raise TelegramBadRequest(method=method, message="Bad Request: file is temporarily unavailable")
+        if isinstance(method, SendDocument) and isinstance(method.document, FSInputFile):
+            self.documents.append(Path(method.document.path).read_bytes())
+        if isinstance(method, (SendMessage, EditMessageText, *MEDIA_SENDS)):
             return Message(message_id=10000 + len(self.calls), date=NOW, chat=chat, from_user=owner,
                            text=getattr(method, "text", None) or "x")
+        if isinstance(method, (EditMessageCaption, EditMessageReplyMarkup)):
+            return True
         if isinstance(method, SendDice):
             return Message(message_id=10000 + len(self.calls), date=NOW, chat=chat, from_user=owner,
                            dice=Dice(emoji="🎲", value=4))
         if isinstance(method, GetFile):
-            return File(file_id=method.file_id, file_unique_id="u1", file_path="photos/file_1.jpg")
+            folder, ext = {"STK": ("stickers", "webp"), "VID": ("videos", "mp4"),
+                           "VOI": ("voice", "oga")}.get(method.file_id[:3], ("photos", "jpg"))
+            return File(file_id=method.file_id, file_unique_id="u1", file_path=f"{folder}/file_1.{ext}")
         if isinstance(method, GetBusinessConnection):
             return BusinessConnection(id=method.business_connection_id, user=owner, user_chat_id=OWNER, date=NOW,
                                       is_enabled=True, rights=self.rights)
@@ -73,7 +103,7 @@ class FakeSession(BaseSession):
         raise AssertionError(f"unexpected {type(method).__name__}")
 
     async def stream_content(self, url, headers=None, timeout=30, chunk_size=65536, raise_for_status=True):
-        yield b"\xff\xd8fakejpeg"
+        yield WEBP if url.endswith(".webp") else JPEG
 
     def of(self, cls, start=0):
         return [c for c in self.calls[start:] if isinstance(c, cls)]
@@ -87,6 +117,227 @@ def bmsg(mid, sender_id, text=None, **kw):
     sender = User(id=sender_id, is_bot=False, first_name="Owner" if sender_id == OWNER else "Алекс", username="alex")
     return Message(message_id=mid, date=NOW, chat=chat(), from_user=sender, text=text,
                    business_connection_id="bc1", **kw)
+
+
+def photo(file_id, uid):
+    return [PhotoSize(file_id=file_id, file_unique_id=uid, width=2560, height=1440)]
+
+
+def buttons_of(markup):
+    return {x.text: x.callback_data for row in markup.inline_keyboard for x in row}
+
+
+async def new_features(svc, session, feed, press, om):
+    """One-time rescue, per-chat backup, .инфо, notification buttons, batches, toggles."""
+    db = svc.db
+    deleted = lambda *ids: BusinessMessagesDeleted(business_connection_id="bc1", chat=chat(), message_ids=list(ids))
+    to_owner = lambda cls, start: [c for c in session.of(cls, start) if c.chat_id == OWNER]
+
+    # ----- «.» as a reply -----
+    original = bmsg(5000, CLIENT, photo=photo("ONCE1", "o1"))
+    n = len(session.calls)
+    await feed(business_message=bmsg(5001, OWNER, ".", reply_to_message=original))
+    assert isinstance(session.calls[n], DeleteBusinessMessages) and session.calls[n].message_ids == [5001]
+    sent = to_owner(SendPhoto, n)
+    assert len(sent) == 1 and isinstance(sent[0].photo, FSInputFile), session.calls[n:]
+    assert "Файл сохранён" in sent[0].caption and not session.of(SendMessage, n)
+    assert await db.fetchval("SELECT rescued_at FROM messages WHERE message_id = 5000")
+    voice = bmsg(5002, CLIENT, voice=Voice(file_id="VOI1", file_unique_id="o2", duration=3))
+    n = len(session.calls)
+    await feed(business_message=bmsg(5003, OWNER, ".", reply_to_message=voice))
+    assert len(to_owner(SendVoice, n)) == 1
+    circle = bmsg(5004, CLIENT, video_note=VideoNote(file_id="VID1", file_unique_id="o3", length=240, duration=3))
+    n = len(session.calls)
+    await feed(business_message=bmsg(5005, OWNER, ".", reply_to_message=circle))
+    assert len(to_owner(SendVideoNote, n)) == 1 and "Файл сохранён" in session.of(SendMessage, n)[-1].text
+    n = len(session.calls)
+    await feed(business_message=bmsg(5007, OWNER, ".", reply_to_message=bmsg(5006, CLIENT, photo=photo("GONE", "o4"))))
+    assert "Telegram не отдал файл" in session.of(SendMessage, n)[-1].text, session.calls[n:]
+    n = len(session.calls)
+    await feed(business_message=bmsg(5009, OWNER, ".", reply_to_message=bmsg(5008, CLIENT, "просто текст")))
+    assert session.calls[n:] == [], session.calls[n:]
+    ok("rescue «.»: photo, voice, circle go to the owner as uploads; dot deleted first; refusal reported")
+
+    protected = bmsg(5010, CLIENT, photo=photo("PROT", "o5"), has_protected_content=True)
+    n = len(session.calls)
+    for mid in (5011, 5012):
+        await feed(business_message=bmsg(mid, OWNER, "ого", reply_to_message=protected))
+    assert len(to_owner(SendPhoto, n)) == 1 and not session.of(DeleteBusinessMessages, n)
+    n = len(session.calls)
+    await feed(business_message=bmsg(5014, OWNER, "ок", reply_to_message=bmsg(5013, CLIENT, photo=photo("P", "o6"))))
+    assert not to_owner(SendPhoto, n)
+    ok("auto rescue: reply to protected media saves it once, ordinary photo ignored")
+
+    # ----- per-chat backup -----
+    await db.execute("DELETE FROM backup_messages")  # left over from the button walk (off keeps data)
+    assert not await svc.backup.enabled(CLIENT)
+    await feed(business_message=bmsg(5100, CLIENT, "из архива <b>x</b>"))
+    assert await svc.backup.count(CLIENT) == 0, "backup must be off by default"
+    n = len(session.calls)
+    calls = await press("bkt", CLIENT)
+    assert await svc.backup.enabled(CLIENT) and "Скачать бэкап" in str(calls[-1].reply_markup
+                                                                       if hasattr(calls[-1], "reply_markup") else calls)
+    imported = await svc.backup.count(CLIENT)
+    assert imported > 0
+    await feed(business_message=bmsg(5101, CLIENT, caption="большое фото", photo=photo("BIG", "b1")))
+    await feed(business_message=bmsg(5102, CLIENT, sticker=Sticker(
+        file_id="STK1", file_unique_id="b2", type="regular", width=512, height=512, is_animated=False,
+        is_video=False, emoji="😀")))
+    await feed(business_message=bmsg(5103, CLIENT, video=Video(file_id="VID2", file_unique_id="b3", width=1,
+                                                               height=1, duration=1)))
+    await feed(business_message=bmsg(5104, CLIENT, "первая версия"))
+    await feed(edited_business_message=bmsg(5104, CLIENT, "вторая версия", edit_date=int(NOW.timestamp())))
+    await feed(business_message=bmsg(5105, CLIENT, "это удалят"))
+    await feed(deleted_business_messages=deleted(5105))
+    await feed(business_message=bmsg(5106, OWNER, ".карточка"))
+    await svc.backup.drain()
+    n, docs = len(session.calls), len(session.documents)
+    calls = await press("bkd", CLIENT)
+    assert len(session.documents) == docs + 1 and "Бэкап" in session.of(SendDocument, n)[-1].caption, calls
+    with zipfile.ZipFile(io.BytesIO(session.documents[-1])) as zf:
+        names = zf.namelist()
+        page = zf.read("chat.html").decode()
+        pictures = {name: Image.open(io.BytesIO(zf.read(name))).size for name in names if name.startswith("media/")}
+    for expected in ("из архива &lt;b&gt;x&lt;/b&gt;", "большое фото", "первая версия", "вторая версия",
+                     "это удалят", "не сохраняется", "удалено", "изменено"):
+        assert expected in page, expected
+    assert ".карточка" not in page and not [x for x in names if x.endswith(".mp4")], names
+    assert any(x.endswith(".webp") for x in names), names
+    assert pictures and all(max(size) <= 1280 for size in pictures.values()), pictures
+    await db.execute("DELETE FROM messages WHERE chat_id = ?", (CLIENT,))
+    assert await svc.backup.count(CLIENT) == imported + 5, "5 new messages kept (command excluded), no cleanup"
+    n = len(session.calls)
+    await feed(message=om("/backup"))
+    assert "Алекс" in session.of(SendMessage, n)[-1].text
+    total = await svc.backup.count(CLIENT)
+    await press("bkt", CLIENT)
+    await feed(business_message=bmsg(5107, CLIENT, "после выключения"))
+    assert not await svc.backup.enabled(CLIENT) and await svc.backup.count(CLIENT) == total
+    ok(f"backup: off by default; {total} messages, zip with chat.html, {len(pictures)} pictures <=1280 px; "
+       "video skipped; commands excluded; off keeps data")
+
+    # ----- .инфо -----
+    renamed = Chat(id=CLIENT, type="private", first_name="Саша <3", username="sasha")
+    premium = User(id=CLIENT, is_bot=False, first_name="Саша <3", is_premium=True, language_code="uk")
+
+    def from_client(mid, **kw):
+        return Message(message_id=mid, date=NOW, chat=renamed, from_user=premium, business_connection_id="bc1", **kw)
+
+    await feed(business_message=from_client(5200, contact=Contact(phone_number="+000999", first_name="Чужой",
+                                                                  user_id=STRANGER)))
+    assert await db.fetchval("SELECT phone FROM contacts WHERE user_id = ?", (CLIENT,)) is None
+    await feed(business_message=from_client(5201, contact=Contact(phone_number="+380001", first_name="Саша",
+                                                                  user_id=CLIENT)))
+    for cmd, mid in ((".инфо", 5202), (".dox", 5203)):
+        n = len(session.calls)
+        await feed(business_message=Message(message_id=mid, date=NOW, chat=renamed, business_connection_id="bc1",
+                                            from_user=User(id=OWNER, is_bot=False, first_name="Owner"), text=cmd))
+        info = session.of(SendMessage, n)[-1].text
+        for expected in ("ℹ️ <b>Инфо</b>", "Premium: да", "uk", "+380001", "Саша &lt;3", "Алекс", "@alex"):
+            assert expected in info, (cmd, expected, info)
+        assert "+000999" not in info.split("Телефон")[1].split("\n")[0]
+    ok(".инфо / .dox: premium, language, own phone only, name and nick history")
+
+    # ----- notification buttons -----
+    n = len(session.calls)
+    await feed(business_message=bmsg(5300, CLIENT, "тайна"))
+    await feed(deleted_business_messages=deleted(5300))
+    note = session.of(SendMessage, n)[-1]
+    keys = buttons_of(note.reply_markup)
+    assert list(keys) == ["🪪 Карточка", "🔇 Мут", "Подробнее"], keys
+    assert "ID <code>" not in note.text
+
+    async def tap(data, message=None):
+        parsed = CB.unpack(data)
+        start = len(session.calls)
+        if message is None:
+            return await press(parsed.a, parsed.v) if parsed.v else await press(parsed.a)
+        await feed(callback_query=CallbackQuery(id=f"t{start}", chat_instance="ci", data=data, message=message,
+                                                from_user=User(id=OWNER, is_bot=False, first_name="Owner")))
+        return session.calls[start:]
+
+    calls = await tap(keys["Подробнее"])
+    opened = [c for c in calls if isinstance(c, EditMessageText)][-1]
+    assert "ID <code>2000</code>" in opened.text and "Скрыть" in buttons_of(opened.reply_markup), opened.text
+    calls = await tap(buttons_of(opened.reply_markup)["Скрыть"])
+    assert [c for c in calls if isinstance(c, EditMessageText)][-1].text == note.text
+    calls = await tap(keys["🔇 Мут"])
+    assert "mute" in await svc.contacts.tags(CLIENT)
+    markup = [c for c in calls if isinstance(c, EditMessageReplyMarkup)][-1].reply_markup
+    assert "✅ 🔇 Мут" in buttons_of(markup) and not [c for c in calls if isinstance(c, EditMessageText)]
+    await tap(buttons_of(markup)["✅ 🔇 Мут"])
+    assert "mute" not in await svc.contacts.tags(CLIENT)
+    calls = await tap(keys["🪪 Карточка"])
+    assert [c for c in calls if isinstance(c, SendMessage) and "Карточка" in c.text]
+    assert not [c for c in calls if isinstance(c, EditMessageText)]
+    calls = await press("nmore", 999999)
+    assert "удалены" in [c for c in calls if isinstance(c, AnswerCallbackQuery)][-1].text
+
+    n = len(session.calls)
+    await feed(business_message=bmsg(5301, CLIENT, caption="снимок", photo=photo("PH", "c1")))
+    await feed(deleted_business_messages=deleted(5301))
+    pushed = session.of(SendPhoto, n)[-1]
+    as_media = Message(message_id=888, date=NOW, chat=Chat(id=OWNER, type="private"), caption="x",
+                       from_user=User(id=1, is_bot=True, first_name="bot"), photo=photo("PH", "c1"))
+    calls = await tap(buttons_of(pushed.reply_markup)["Подробнее"], as_media)
+    assert "ID <code>" in [c for c in calls if isinstance(c, EditMessageCaption)][-1].caption
+    ok("notification buttons: Подробнее <-> Скрыть in place (text and media), Мут toggle, Карточка, expired")
+
+    # ----- batch, long text, switches -----
+    for mid in (5400, 5401, 5402):
+        await feed(business_message=bmsg(mid, CLIENT, f"пачка {mid} <&>"))
+    n = len(session.calls)
+    await feed(deleted_business_messages=deleted(5400, 5401, 5402))
+    batch = session.of(SendMessage, n)
+    assert len(batch) == 1 and "Удалено 3 сообщения" in batch[0].text and "пачка 5402 &lt;&amp;&gt;" in batch[0].text
+    for mid in range(5410, 5440):
+        await feed(business_message=bmsg(mid, CLIENT, "<>&\"" * 600))
+    n = len(session.calls)
+    await feed(deleted_business_messages=deleted(*range(5410, 5440)))
+    assert session.of(SendMessage, n) and all(len(c.text) <= 4096 for c in session.of(SendMessage, n))
+    await feed(business_message=bmsg(5450, CLIENT, "&" * 4000))
+    n = len(session.calls)
+    await feed(edited_business_message=bmsg(5450, CLIENT, "<" * 4000, edit_date=int(NOW.timestamp())))
+    assert len(session.of(SendMessage, n)) == 1 and len(session.of(SendMessage, n)[0].text) <= 4096
+    ok("batched deletions in one message; long escaped texts stay under 4096")
+
+    await press("ntf_t", "deleted", 0)
+    await feed(business_message=bmsg(5500, CLIENT, "тихое удаление"))
+    n = len(session.calls)
+    await feed(deleted_business_messages=deleted(5500))
+    assert not session.of(SendMessage, n)
+    await press("ntf_t", "deleted", 0)
+    await feed(business_message=bmsg(5501, OWNER, "моё"))
+    n = len(session.calls)
+    await feed(deleted_business_messages=deleted(5501))
+    assert not session.of(SendMessage, n), "own deletions are off by default"
+    await press("ntf_t", "deleted", 1)
+    await feed(business_message=bmsg(5502, OWNER, "моё 2"))
+    n = len(session.calls)
+    await feed(deleted_business_messages=deleted(5502))
+    assert "твоё сообщение" in session.of(SendMessage, n)[-1].text
+    ok("notification switches: partner deletions off/on, own deletions opt-in")
+
+    # ----- daily database copy -----
+    assert svc.prefs.backup_auto and svc.prefs.backup_time == "04:00"
+    for trigger in (db_backup_job(svc), lambda: press("dbn"), lambda: feed(message=om("/db_backup"))):
+        n, docs = len(session.calls), len(session.documents)
+        await trigger()
+        assert len(session.documents) == docs + 1, session.calls[n:]
+        assert session.documents[-1].startswith(b"SQLite format 3")
+        assert "Копия базы" in session.of(SendDocument, n)[-1].caption
+    copy = Path("restored.db")
+    copy.write_bytes(session.documents[-1])
+    restored = Database(copy)
+    await restored.connect()
+    assert await restored.fetchval("SELECT COUNT(*) FROM contacts") == await db.fetchval("SELECT COUNT(*) FROM contacts")
+    await restored.close()
+    assert not list(svc.config.backup_dir.glob("tmp_*"))
+    big = Path("big.bin")
+    big.write_bytes(bytes(range(256)) * 10)
+    parts = split_file(big, 1000)
+    assert len(parts) == 3 and b"".join(x.read_bytes() for x in parts) == bytes(range(256)) * 10
+    ok("database copy: daily job, button and /db_backup send a restorable .db; big file splits and rejoins")
 
 
 async def migration_check():
@@ -104,7 +355,8 @@ async def migration_check():
     await old.close()
     new = Database(path)
     await new.connect()
-    assert await new.fetchval("SELECT MAX(version) FROM schema_version") == 2
+    assert await new.fetchval("SELECT MAX(version) FROM schema_version") == 3
+    assert await new.fetchval("SELECT COUNT(*) FROM contact_history") == 2
     assert await new.fetchval("SELECT COUNT(*) FROM messages") == 5
     assert await new.fetchval("SELECT COUNT(*) FROM notes") == 1
     tags = {(r[0], r[1]) for r in await new.fetchall(
@@ -115,9 +367,9 @@ async def migration_check():
     await new.close()
     again = Database(path)  # re-open: no double migration
     await again.connect()
-    assert await again.fetchval("SELECT COUNT(*) FROM schema_version") == 2
+    assert await again.fetchval("SELECT COUNT(*) FROM schema_version") == 3
     await again.close()
-    ok("4) migration v1->v2 on existing DB: 5 messages, notes kept; spam+mute -> quiet")
+    ok("4) migration v1->v3 on existing DB: 5 messages, notes kept; spam+mute -> quiet; name history seeded")
 
 
 async def main():
@@ -192,29 +444,30 @@ async def main():
     await feed(message=om("/start"))
     assert "твой личный менеджер" in texts_sent()[-1]
     await feed(message=om("/menu"))
-    assert "Режим" in texts_sent()[-1] and "Права" in texts_sent()[-1]
+    assert "Режим" in texts_sent()[-1] and "права ✅" in texts_sent()[-1]
+    assert len([x for row in session.of(SendMessage)[-1].reply_markup.inline_keyboard for x in row]) == 6
     await feed(business_message=bmsg(1, CLIENT, "привет"))  # make a contact
-    buttons = [("start",), ("connect",), ("menu",), ("help",), ("hb", "contacts"), ("hb", "fun"), ("hb", "modes"),
-               ("hb", "account"), ("fun",), ("modes",), ("mode", "sleep"), ("mode", "work"), ("sch",), ("sch_add",),
+    buttons = [("start",), ("connect",), ("menu",), ("help",), ("hb", "media"), ("hb", "contacts"), ("hb", "fun"),
+               ("hb", "modes"), ("hb", "account"), ("modes",), ("mode", "sleep"), ("mode", "work"), ("sch",), ("sch_add",),
                ("sch_m", "sleep"), ("sch_s", "sleep", "00"), ("sch_e", "sleep", "00", "08"), ("sch_t",), ("sch_t",),
                ("sch_d", "1"), ("reply",), ("rp_t", "busy"), ("rp_t", "busy"), ("rp_all",), ("rp_all",),
                ("cd", "-1"), ("cd", "+1"), ("cd", "24"), ("rp_edit",), ("contacts",), ("ct", CLIENT),
                ("tg", CLIENT, "vip"), ("tg", CLIENT, "vip"), ("rs", CLIENT), ("rs_y", CLIENT), ("un",),
-               ("st", "today"), ("st", "week"), ("st", "month"), ("st", "all"), ("bk",), ("bk_auto",), ("bk_auto",),
-               ("bk_time",), ("bk_h", "05"), ("ex",), ("ex_c", CLIENT), ("settings",), ("un_h", "+1"), ("un_h", "-1"),
-               ("edits",), ("edits",)]
+               ("st", "today"), ("st", "week"), ("st", "month"), ("st", "all"), ("info", CLIENT), ("bkl",),
+               ("bkt", CLIENT), ("bkt", CLIENT), ("ex",), ("ex_c", CLIENT), ("settings",), ("un_h", "+1"),
+               ("un_h", "-1"), ("dbt",), ("dbt",), ("ntf",), ("ntf_t", "edited", 0), ("ntf_t", "edited", 0)]
     for btn in buttons:
         calls = await press(*btn)
         edits = [c for c in calls if isinstance(c, EditMessageText)]
         sends = [c for c in calls if isinstance(c, SendMessage)]
         assert edits and not sends, (btn, [type(c).__name__ for c in calls])
         assert all(e.message_id == 777 for e in edits)
-        assert edits[-1].text.startswith("🔑"), (btn, edits[-1].text[:60])
+        assert re.match(r"\S+ <b>", edits[-1].text), (btn, edits[-1].text[:60])
         assert any(isinstance(c, AnswerCallbackQuery) for c in calls), btn
         kb = edits[-1].reply_markup
-        if btn[0] not in ("bk_now",):
-            assert kb is None or "Назад" in str(kb) or btn[0] in ("menu", "start"), (btn, kb)
-    assert await svc.modes.manual_mode() == "work" and svc.prefs.backup_time == "05:00"
+        assert kb is None or "Назад" in str(kb) or btn[0] in ("menu", "start"), (btn, kb)
+    assert await svc.modes.manual_mode() == "work"
+    assert not await svc.backup.enabled(CLIENT) and svc.prefs.notify("edited", False)
     ok(f"1) /start, /menu + {len(buttons)} buttons: each edits message 777, back button present")
 
     # input flows: reply text, note, setting, search
@@ -386,7 +639,9 @@ async def main():
     # deleted + edited notices with new templates
     await feed(business_message=bmsg(100, CLIENT, "оригинал"))
     await feed(edited_business_message=bmsg(100, CLIENT, "правка", edit_date=int(NOW.timestamp())))
-    assert "✏️ <b>Изменено</b>" in texts_sent()[-1] and "<blockquote>оригинал</blockquote>" in texts_sent()[-1]
+    edit_text = texts_sent()[-1]
+    assert "✏️ <b>Изменено</b>" in edit_text and 'href="https://t.me/alex"' in edit_text, edit_text
+    assert "<blockquote><s>оригинал</s></blockquote>\n<blockquote>правка</blockquote>" in edit_text, edit_text
     await feed(deleted_business_messages=BusinessMessagesDeleted(business_connection_id="bc1", chat=chat(),
                                                                  message_ids=[100]))
     assert "🗑 <b>Удалено</b>" in texts_sent()[-1] and "<blockquote>правка</blockquote>" in texts_sent()[-1]
@@ -401,22 +656,19 @@ async def main():
 
     # DM commands, stats/unanswered/search/export/backup
     for cmd in ("/help", "/status", "/mode", "/show_reply", "/schedule", "/unanswered", "/stats week", "/stats bad",
-                "/search правка", "/export @alex txt", "/card @alex", "/vip @alex", "/unvip 2000", "/mute @nobody",
-                "/note 2000 позвонить", "/tag 2000 клиент", "/untag 2000 клиент", "/set_unanswered 2",
-                "/backup_auto off", "/block @alex", "/blacklist", "/unblock 2000", "/whatever"):
+                "/search правка", "/export @alex txt", "/card @alex", "/info @alex", "/dox 2000", "/vip @alex",
+                "/unvip 2000", "/mute @nobody", "/note 2000 позвонить", "/tag 2000 клиент", "/untag 2000 клиент",
+                "/set_unanswered 2", "/backup", "/block @alex", "/blacklist", "/unblock 2000", "/whatever"):
         n = len(session.calls)
         await feed(message=om(cmd))
         out = session.of(SendMessage, n) + session.of(SendDocument, n)
         assert out, cmd
         txt = getattr(out[-1], "text", None) or out[-1].caption
-        assert txt.startswith("🔑 keykey"), (cmd, txt[:80])
-    n = len(session.calls)
-    await feed(message=om("/backup"))
-    docs = session.of(SendDocument, n)
-    assert len(docs) == 2 and session.of(EditMessageText, n), [type(c).__name__ for c in session.calls[n:]]
+        assert re.match(r"[^a-zA-Zа-яёА-ЯЁ\s<]+ ", txt), (cmd, txt[:80])  # every reply starts with an icon
+        assert "Не понял" not in txt or cmd == "/whatever", (cmd, txt)
     await digest_job(svc)()
     assert "дайджест" in texts_sent()[-1] and "Зачищено мутом" in texts_sent()[-1]
-    ok("DM commands, /stats, /unanswered, /search, /export, /backup (db + media zip), digest")
+    ok("DM commands, /stats, /unanswered, /search, /export, /info, /dox, /backup, digest")
 
     # unanswered logic
     await svc.prefs.set_unanswered_hours(1)
@@ -434,8 +686,12 @@ async def main():
     removed = await svc.archive.cleanup()
     assert removed > 0 and await db.fetchval("SELECT COUNT(*) FROM messages") == 0
     ok(f"cleanup removed {removed} old messages")
+    await svc.prefs.set_cache_days(30)
+
+    await new_features(svc, session, feed, press, om)
 
     await svc.fun.stop()
+    await svc.backup.drain()
     await db.close()
     print(f"\nALL OK ({len(results)} checks); workdir {work}")
 

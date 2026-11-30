@@ -1,8 +1,9 @@
-"""Module 2: contacts, tags, notes and contact cards."""
+"""Module 2: contacts, tags, notes, contact cards and the «.инфо» dossier from the owner's own chat."""
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import datetime
 
 from keykey import texts as T
 from keykey.db import Database
@@ -11,6 +12,7 @@ from keykey.tags import TAG_REGISTRY, get_contact_tags, tag_icon
 from keykey.utils import fmt_ts, full_name, now_ts
 
 _TAG_RE = re.compile(r"^[\w-]{1,32}$")
+HISTORY_SHOWN = 10
 
 
 def normalize_tag(name: str) -> str | None:
@@ -101,21 +103,54 @@ class ContactsService:
     async def tags_line(self, user_id: int) -> str:
         return " ".join(f"{tag_icon(t)}{t}" for t in sorted(await self.tags(user_id)))
 
+    async def _notes(self, user_id: int) -> list[tuple[str, str]]:
+        rows = await self.db.fetchall(
+            "SELECT text, created_at FROM notes WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 5",
+            (user_id,))
+        return [(r["text"], fmt_ts(r["created_at"], self.prefs.zone)) for r in rows]
+
+    def _icons(self) -> dict[str, str]:
+        return {name: b.icon for name, b in TAG_REGISTRY.items()}
+
     async def card_text(self, user_id: int) -> str:
         c = await self.db.fetchone("SELECT * FROM contacts WHERE user_id = ?", (user_id,))
         contact = dict(c) if c else {"user_id": user_id}
         stats = await self.db.fetchone(
-            "SELECT COUNT(*) AS n, MIN(date) AS first, MAX(date) AS last FROM messages WHERE chat_id = ?", (user_id,))
-        notes = await self.db.fetchall(
-            "SELECT text, created_at FROM notes WHERE user_id = ? ORDER BY created_at DESC LIMIT 5", (user_id,))
+            "SELECT COUNT(*) AS n, MAX(date) AS last FROM messages WHERE chat_id = ?", (user_id,))
         purged = await self.db.fetchval(
             "SELECT COUNT(*) FROM bot_deleted WHERE chat_id = ? AND reason = 'mute'", (user_id,), 0)
-        tz = self.prefs.zone
+        backup_on = await self.db.fetchone("SELECT 1 FROM backup_chats WHERE chat_id = ?", (user_id,)) is not None
+        saved = await self.db.fetchval(
+            "SELECT COUNT(*) FROM backup_messages WHERE chat_id = ?", (user_id,), 0)
         return T.card(
-            contact, sorted(await self.tags(user_id)),
-            [(n["text"], fmt_ts(n["created_at"], tz)) for n in notes],
-            fmt_ts(stats["first"], tz), fmt_ts(stats["last"], tz), int(stats["n"] or 0), int(purged),
-            {name: b.icon for name, b in TAG_REGISTRY.items()},
+            contact, sorted(await self.tags(user_id)), await self._notes(user_id),
+            fmt_ts(stats["last"], self.prefs.zone), int(stats["n"] or 0), int(purged), backup_on, int(saved),
+            self._icons(),
+        )
+
+    async def info_text(self, user_id: int) -> str:
+        """Everything the bot honestly knows from the owner's own conversation with this person."""
+        c = await self.db.fetchone("SELECT * FROM contacts WHERE user_id = ?", (user_id,))
+        contact = dict(c) if c else {"user_id": user_id}
+        # The owner's .commands and bot copies are not counted.
+        counts = await self.db.fetchone(
+            "SELECT SUM(is_outgoing = 0) AS theirs, SUM(is_outgoing = 1 AND via_bot = 0 AND deleted_by_bot = 0) AS mine, "
+            "SUM(is_outgoing = 0 AND deleted_at IS NOT NULL AND deleted_by_bot = 0) AS deleted, "
+            "SUM(is_outgoing = 0 AND edited_at IS NOT NULL) AS edited FROM messages WHERE chat_id = ?", (user_id,))
+        tz = self.prefs.zone
+        hours = [0] * 12
+        for r in await self.db.fetchall(
+                "SELECT date FROM messages WHERE chat_id = ? AND is_outgoing = 0", (user_id,)):
+            hours[datetime.fromtimestamp(r["date"], tz).hour // 2] += 1
+        history = await self.db.fetchall(
+            "SELECT first_name, last_name, username, seen_at FROM contact_history WHERE user_id = ? "
+            "ORDER BY id DESC LIMIT ?", (user_id, HISTORY_SHOWN))
+        return T.info(
+            contact,
+            {k: int(counts[k] or 0) for k in ("theirs", "mine", "deleted", "edited")},
+            hours,
+            [(fmt_ts(h["seen_at"], tz), full_name(h["first_name"], h["last_name"]), h["username"]) for h in history],
+            sorted(await self.tags(user_id)), await self._notes(user_id), self._icons(), self.prefs.cache_days,
         )
 
     @staticmethod

@@ -1,7 +1,7 @@
 """Inline keyboards. Labels come from texts.BTN; callback data is CB(a=action, v=value)."""
 from __future__ import annotations
 
-from typing import Iterable, Sequence
+from typing import Sequence
 
 from aiogram.filters.callback_data import CallbackData
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
@@ -42,20 +42,22 @@ def chunk(items: Sequence[InlineKeyboardButton], n: int) -> list[list[InlineKeyb
 # ───────── screens ─────────
 
 def start(connected: bool) -> InlineKeyboardMarkup:
-    rows = [[b(T.BTN["menu"], "menu"), b(T.BTN["help"], "help"), b(T.BTN["settings"], "settings")]]
+    rows = [[b(T.BTN["menu"], "menu"), b(T.BTN["help"], "help")]]
     if not connected:
         rows.append([b(T.BTN["connect"], "connect")])
     return kb(*rows)
 
 
+def connect() -> InlineKeyboardMarkup:
+    return kb([url(T.BTN["tg_settings"], "tg://settings")], [back("start")])
+
+
 def menu() -> InlineKeyboardMarkup:
     B = T.BTN
     return kb(
-        [b(B["modes"], "modes"), b(B["reply"], "reply")],
-        [b(B["contacts"], "contacts"), b(B["unanswered"], "un")],
-        [b(B["stats"], "st", "today"), b(B["backup"], "bk")],
-        [b(B["fun"], "fun"), b(B["settings"], "settings")],
-        [b(B["help"], "help")],
+        [b(B["reply"], "modes"), b(B["contacts"], "contacts")],
+        [b(B["unanswered"], "un"), b(B["stats"], "st", "today")],
+        [b(B["settings"], "settings"), b(B["help"], "help")],
     )
 
 
@@ -66,19 +68,20 @@ def only_back(a: str = "menu", *v: object) -> InlineKeyboardMarkup:
 def help_main() -> InlineKeyboardMarkup:
     B = T.BTN
     return kb(
-        [b(B["help_contacts"], "hb", "contacts"), b(B["help_fun"], "hb", "fun")],
-        [b(B["help_modes"], "hb", "modes"), b(B["help_account"], "hb", "account")],
+        [b(B["help_media"], "hb", "media"), b(B["help_contacts"], "hb", "contacts")],
+        [b(B["help_fun"], "hb", "fun"), b(B["help_modes"], "hb", "modes")],
+        [b(B["help_account"], "hb", "account")],
         [back("menu")],
     )
 
 
 def modes(current: str) -> InlineKeyboardMarkup:
     mode_btns = [b(("✅ " if m == current else "") + T.mode_label(m), "mode", m) for m in MODES]
-    return kb(*chunk(mode_btns, 2), [b(T.BTN["schedule"], "sch")], [back("menu")])
+    return kb(*chunk(mode_btns, 2), [b(T.BTN["reply_texts"], "reply"), b(T.BTN["schedule"], "sch")], [back("menu")])
 
 
-def schedule(enabled: bool, rule_ids: Iterable[tuple[int, str]]) -> InlineKeyboardMarkup:
-    rows = [[b(f"🗑 #{rid} {label}", "sch_d", rid)] for rid, label in rule_ids]
+def schedule(enabled: bool, rule_ids: Sequence[tuple[int, str]]) -> InlineKeyboardMarkup:
+    rows = [[b(f"🗑 {label}", "sch_d", rid)] for rid, label in rule_ids]
     rows.append([b(T.BTN["sched_add"], "sch_add")])
     rows.append([b(T.BTN["sched_on"] if enabled else T.BTN["sched_off"], "sch_t")])
     rows.append([back("modes")])
@@ -102,7 +105,7 @@ def reply(replies: Sequence[tuple[str, str, bool]], enabled: bool) -> InlineKeyb
         [b(B["edit_text"], "rp_edit")],
         [b(B["cd_minus"], "cd", "-1"), b(B["cd_plus"], "cd", "+1"), b(B["cd_24"], "cd", "24")],
         [b(B["reply_on"] if enabled else B["reply_off"], "rp_all")],
-        [back("menu")],
+        [back("modes")],
     )
 
 
@@ -115,32 +118,58 @@ def confirm(back_to: tuple[str, ...]) -> InlineKeyboardMarkup:
 
 
 def cancel(back_to: tuple[str, ...]) -> InlineKeyboardMarkup:
-    return kb([b(T.BTN["cancel"], *back_to)])
+    return only_back(*back_to)
 
 
-def contacts(items: Sequence[tuple[int, str]], back_to: str = "menu") -> InlineKeyboardMarkup:
+def contacts(items: Sequence[tuple[int, str]], back_to: str = "menu", backups: bool = True) -> InlineKeyboardMarkup:
     rows = [[b(label[:60], "ct", uid)] for uid, label in items]
-    rows.append([b(T.BTN["search"], "c_search")])
+    tools = [b(T.BTN["search"], "c_search")]
+    if backups:
+        tools.append(b(T.BTN["backups"], "bkl"))
+    rows.append(tools)
     rows.append([back(back_to)])
     return kb(*rows)
 
 
-def card(uid: int, tags: set[str]) -> InlineKeyboardMarkup:
+def card(uid: int, tags: set[str], backup_on: bool, has_backup: bool) -> InlineKeyboardMarkup:
     B = T.BTN
 
     def t(tag: str) -> InlineKeyboardButton:
         return b(("✅ " if tag in tags else "") + B[tag], "tg", uid, tag)
 
+    backup_row = [b(("✅ " if backup_on else "") + B["backup"], "bkt", uid)]
+    if has_backup:
+        backup_row.append(b(B["backup_get"], "bkd", uid))
     return kb(
         [t("mute"), t("quiet")],
         [t("vip"), t("ignore")],
+        backup_row,
+        [b(B["info"], "info", uid), b(B["export"], "ex_c", uid)],
         [b(B["note"], "note", uid), b(B["reset"], "rs", uid)],
         [back("contacts")],
     )
 
 
+def info(uid: int) -> InlineKeyboardMarkup:
+    return only_back("ct", uid)
+
+
+def backups(items: Sequence[tuple[int, str]]) -> InlineKeyboardMarkup:
+    return kb(*[[b(label[:60], "ct", uid)] for uid, label in items], [back("contacts")])
+
+
 def reset_confirm(uid: int) -> InlineKeyboardMarkup:
     return kb([b(T.BTN["reset_yes"], "rs_y", uid), back("ct", uid)])
+
+
+def notice(uid: int, notice_id: int, muted: bool, expandable: bool, opened: bool) -> InlineKeyboardMarkup:
+    """Buttons under a notification. 'n*' actions never replace the notification with another screen."""
+    B = T.BTN
+    row = [b(B["card"], "ncard", uid),
+           b(("✅ " if muted else "") + B["mute"], "nmute", uid, notice_id, int(opened))]
+    if expandable:
+        row.append(b(B["less"], "nless", notice_id) if opened else b(B["more"], "nmore", notice_id))
+    return kb(row)
 
 
 def unanswered(items: Sequence[tuple[str, str]]) -> InlineKeyboardMarkup:
@@ -154,31 +183,30 @@ def stats(current: str) -> InlineKeyboardMarkup:
     return kb([b(("• " if p == current else "") + T.BTN[p], "st", p) for p in PERIODS], [back("menu")])
 
 
-def backup(auto: bool) -> InlineKeyboardMarkup:
-    B = T.BTN
-    return kb(
-        [b(B["backup_now"], "bk_now")],
-        [b(B["export"], "ex")],
-        [b(B["backup_auto_on"] if auto else B["backup_auto_off"], "bk_auto"), b(B["backup_time"], "bk_time")],
-        [back("menu")],
-    )
-
-
 def export_contacts(items: Sequence[tuple[int, str]]) -> InlineKeyboardMarkup:
-    return kb(*[[b(label[:60], "ex_c", uid)] for uid, label in items], [back("bk")])
+    return kb(*[[b(label[:60], "ex_c", uid)] for uid, label in items], [back("menu")])
 
 
 def export_formats(uid: int) -> InlineKeyboardMarkup:
-    return kb([b(f.upper(), "ex_f", uid, f) for f in FORMATS], [back("ex")])
+    return kb([b(f.upper(), "ex_f", uid, f) for f in FORMATS], [back("ct", uid)])
 
 
-def settings(notify_edits: bool) -> InlineKeyboardMarkup:
+def settings(db_backup_on: bool) -> InlineKeyboardMarkup:
     B = T.BTN
     return kb(
+        [b(B["set_notify"], "ntf")],
         [b(B["set_digest"], "set_in", "digest"), b(B["set_cache"], "set_in", "cache")],
         [b(B["set_spam"], "set_in", "spam"), b(B["set_spam_delay"], "set_in", "spam_delay")],
         [b(B["set_tz"], "set_in", "tz")],
         [b(B["un_minus"], "un_h", "-1"), b(B["un_plus"], "un_h", "+1")],
-        [b(B["edits_on"] if notify_edits else B["edits_off"], "edits")],
+        [b(B["db_on"] if db_backup_on else B["db_off"], "dbt")],
+        [b(B["db_now"], "dbn")],
         [back("menu")],
     )
+
+
+def notifications(state: Sequence[tuple[str, bool, bool]]) -> InlineKeyboardMarkup:
+    """state: (event, own, enabled)."""
+    btns = [b(f"{'✅' if on else '❌'} {T.notify_label(event, own)}", "ntf_t", event, int(own))
+            for event, own, on in state]
+    return kb(*[[x] for x in btns], [back("settings")])

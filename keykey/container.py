@@ -13,9 +13,11 @@ from keykey.services.autoreply import AutoReplyService
 from keykey.services.backup import BackupService
 from keykey.services.connections import ConnectionService
 from keykey.services.contacts import ContactsService
+from keykey.services.db_backup import DbBackupService
 from keykey.services.export import ExportService
 from keykey.services.fun import FunService
 from keykey.services.modes import ModesService
+from keykey.services.notices import Notifier
 from keykey.services.stats import StatsService
 from keykey.services.unanswered import UnansweredService
 
@@ -36,13 +38,17 @@ class Services:
     stats: StatsService
     export: ExportService
     backup: BackupService
+    notices: Notifier
+    db_backup: DbBackupService
 
     @classmethod
     def build(cls, config: Config, db: Database, bot: Bot) -> "Services":
         prefs = Prefs(db, config)
         modes = ModesService(db, config, prefs)
         connections = ConnectionService(db, bot, config)
-        archive = ArchiveService(db, bot, config, prefs)
+        backup = BackupService(db, bot, config, prefs)
+        notices = Notifier(db, bot, config)
+        archive = ArchiveService(db, bot, config, prefs, backup, notices)
         contacts = ContactsService(db, prefs)
         unanswered = UnansweredService(db, prefs)
         return cls(
@@ -53,5 +59,7 @@ class Services:
             unanswered=unanswered,
             stats=StatsService(db, prefs, unanswered),
             export=ExportService(db, prefs),
-            backup=BackupService(db, bot, config, prefs),
+            backup=backup,
+            notices=notices,
+            db_backup=DbBackupService(db, bot, config, prefs),
         )

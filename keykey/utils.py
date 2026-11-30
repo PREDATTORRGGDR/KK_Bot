@@ -18,12 +18,13 @@ from aiogram.client.session.middlewares.base import BaseRequestMiddleware, NextR
 from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
 from aiogram.methods import TelegramMethod
 from aiogram.methods.base import Response, TelegramType
-from aiogram.types import Message
+from aiogram.types import LinkPreviewOptions, Message
 
 from keykey.config import Config
 
 TG_TEXT_LIMIT = 4096
 TG_CAPTION_LIMIT = 1024
+NO_PREVIEW = LinkPreviewOptions(is_disabled=True)  # names are t.me links
 
 logger = logging.getLogger("keykey")
 
@@ -90,6 +91,7 @@ def yes_no(flag: bool) -> str:
 async def notify_owner(bot: Bot, config: Config, text: str, **kwargs: Any) -> Message | None:
     """Send a ready text (built in texts.py) to the owner."""
     body = truncate(text, TG_TEXT_LIMIT)
+    kwargs.setdefault("link_preview_options", NO_PREVIEW)
     try:
         return await bot.send_message(config.owner_id, body, **kwargs)
     except TelegramForbiddenError:
@@ -101,6 +103,7 @@ async def notify_owner(bot: Bot, config: Config, text: str, **kwargs: Any) -> Me
 
 async def reply_owner(message: Message, text: str, **kwargs: Any) -> Message | None:
     """Answer the owner in the private chat with the bot."""
+    kwargs.setdefault("link_preview_options", NO_PREVIEW)
     try:
         return await message.answer(truncate(text, TG_TEXT_LIMIT), **kwargs)
     except Exception:

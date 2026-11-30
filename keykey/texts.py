@@ -1,41 +1,64 @@
 """All user-facing texts of keykey. Edit wording here only (parse_mode=HTML).
 
-Rules: header «🔑 keykey · <icon> <b>Title</b>», empty line between blocks, short phrases.
-Icons: 🗑 deleted · ✏️ edited · ⭐ vip · 📥 unanswered · 📊 stats · 💾 backup · ⚙️ settings
-       ✅ done · ⚠️ warning · ❌ error
+Rules: every screen and notification starts with «<icon> <b>Title</b>», names are links,
+long text is collapsed into an expandable quote. Short phrases.
+Icons: 🗑 deleted · ✏️ edited · ⭐ vip · 👁 saved file · 📥 unanswered · 📊 stats · 💾 backup
+       ⚙️ settings · ✅ done · ⚠️ warning · ❌ error
 """
 from __future__ import annotations
 
-from typing import Iterable, Sequence
+from dataclasses import dataclass
+from typing import Iterable, Mapping, Sequence
 
 from keykey.utils import esc, full_name, truncate
 
 BRAND = "🔑 keykey"
 QUOTE_LIMIT = 1500
+COLLAPSE_CHARS = 200  # longer quotes are collapsed
+COLLAPSE_LINES = 4
 
 
 # ───────────────────────── basics ─────────────────────────
 
 def head(icon: str, title: str) -> str:
-    return f"{BRAND} · {icon} <b>{esc(title)}</b>"
+    return f"{icon} <b>{esc(title)}</b>"
 
 
 def ok(text: str) -> str:
-    return f"{BRAND} · ✅ {text}"
+    return f"✅ {text}"
 
 
 def warn(text: str) -> str:
-    return f"{BRAND} · ⚠️ {text}"
+    return f"⚠️ {text}"
 
 
 def err(text: str) -> str:
-    return f"{BRAND} · ❌ {text}"
+    return f"❌ {text}"
 
 
-def quote(text: str | None, limit: int = QUOTE_LIMIT) -> str:
+def clip(text: str | None, limit: int) -> str:
+    """Escape and cut so the escaped result fits `limit` (never cuts inside an entity)."""
+    size = limit
+    result = esc(truncate(text, size))
+    while len(result) > limit and size > 1:
+        size = size * 4 // 5
+        result = esc(truncate(text, size))
+    return result
+
+
+def expandable(body_html: str) -> str:
+    return f"<blockquote expandable>{body_html}</blockquote>"
+
+
+def quote(text: str | None, limit: int = QUOTE_LIMIT, strike: bool = False) -> str:
     if not text:
         return "<i>без текста</i>"
-    return f"<blockquote>{esc(truncate(text, limit))}</blockquote>"
+    body = clip(text, limit)
+    if strike:
+        body = f"<s>{body}</s>"
+    if len(text) > COLLAPSE_CHARS or text.count("\n") >= COLLAPSE_LINES:
+        return expandable(body)
+    return f"<blockquote>{body}</blockquote>"
 
 
 def person(first: str | None, last: str | None = None, username: str | None = None,
@@ -49,8 +72,26 @@ def person(first: str | None, last: str | None = None, username: str | None = No
     return s
 
 
+def link(user_id: int, first: str | None, last: str | None, username: str | None) -> str:
+    """Clickable name. t.me/<username> always opens; tg://user may be refused by privacy settings."""
+    href = f"https://t.me/{username}" if username else f"tg://user?id={user_id}"
+    return f'<a href="{esc(href)}">{esc(full_name(first, last))}</a>'
+
+
 def plain_name(first: str | None, last: str | None = None) -> str:
     return esc(full_name(first, last))
+
+
+def plural(n: int, one: str, few: str, many: str) -> str:
+    if n % 10 == 1 and n % 100 != 11:
+        return one
+    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        return few
+    return many
+
+
+def messages_word(n: int) -> str:
+    return f"{n} {plural(n, 'сообщение', 'сообщения', 'сообщений')}"
 
 
 def waited(seconds: int) -> str:
@@ -63,6 +104,16 @@ def waited(seconds: int) -> str:
     if hours:
         return f"{hours} ч {mins} мин"
     return f"{mins} мин"
+
+
+def hours_chart(buckets: Sequence[int]) -> str:
+    """12 two-hour buckets -> bars, empty hours skipped. '' if nothing."""
+    peak = max(buckets, default=0)
+    if not peak:
+        return ""
+    rows = [f"{i * 2:02d}–{i * 2 + 2:02d} {'█' * max(1, round(n / peak * 12)):<12} {n}"
+            for i, n in enumerate(buckets) if n]
+    return "<pre>" + "\n".join(rows) + "</pre>"
 
 
 MODE_ICON = {"work": "🟢", "sleep": "🌙", "busy": "🔴", "off": "⚪"}
@@ -87,23 +138,27 @@ MEDIA_TITLE = {
 
 BTN = {
     "menu": "📋 Меню", "help": "❓ Помощь", "settings": "⚙️ Настройки", "back": "‹ Назад",
-    "connect": "🔌 Как подключить", "modes": "🌓 Режимы", "reply": "💬 Автоответ",
-    "contacts": "🏷 Контакты и теги", "unanswered": "📥 Неотвеченные", "stats": "📊 Статистика",
-    "backup": "💾 Бэкап и экспорт", "fun": "🎮 Фишки", "schedule": "🕒 Расписание",
+    "connect": "🔌 Как подключить", "tg_settings": "📲 Открыть настройки Telegram",
+    "reply": "💬 Автоответ", "contacts": "👥 Контакты", "unanswered": "📥 Неотвеченные", "stats": "📊 Статистика",
+    "reply_texts": "✏️ Тексты", "schedule": "🕒 Расписание",
     "sched_add": "➕ Добавить окно", "sched_on": "Расписание: вкл ✅", "sched_off": "Расписание: выкл ❌",
     "edit_text": "✏️ Изменить текст", "cd_minus": "−1 ч", "cd_plus": "+1 ч", "cd_24": "24 ч",
     "reply_on": "Автоответ: вкл ✅", "reply_off": "Автоответ: выкл ❌",
-    "search": "🔎 Поиск по имени", "mute": "🔇 Мут", "quiet": "🤫 Тихо", "vip": "⭐ Вип", "ignore": "🚫 Игнор",
+    "search": "🔎 Поиск", "backups": "💾 Бэкапы",
+    "mute": "🔇 Мут", "quiet": "🤫 Тихо", "vip": "⭐ Вип", "ignore": "🚫 Игнор",
     "note": "📝 Заметка", "reset": "🧹 Сбросить", "reset_yes": "🧹 Да, сбросить",
+    "backup": "💾 Бэкап", "backup_get": "📥 Скачать бэкап", "info": "ℹ️ Инфо", "export": "📤 Экспорт",
+    "card": "🪪 Карточка", "more": "Подробнее", "less": "Скрыть",
     "open": "Открыть", "refresh": "🔄 Обновить",
     "today": "Сегодня", "week": "Неделя", "month": "Месяц", "all": "Всё",
-    "backup_now": "💾 Сделать бэкап сейчас", "export": "📤 Экспорт чата",
-    "backup_auto_on": "Автобэкап: вкл ✅", "backup_auto_off": "Автобэкап: выкл ❌", "backup_time": "🕓 Время автобэкапа",
-    "save": "✅ Сохранить", "cancel": "‹ Отмена",
-    "set_digest": "📥 Время дайджестов", "set_cache": "🗄 Хранение архива", "set_spam": "💬 Лимит .спам", "set_spam_delay": "⏱ Пауза .спам",
-    "set_tz": "🌍 Часовой пояс", "un_minus": "Порог −1 ч", "un_plus": "Порог +1 ч",
-    "edits_on": "Уведомления об изменениях: вкл ✅", "edits_off": "Уведомления об изменениях: выкл ❌",
-    "help_contacts": "🔇 Контакты", "help_fun": "🎮 Фишки", "help_modes": "🌓 Режимы", "help_account": "📊 Учёт",
+    "save": "✅ Сохранить",
+    "set_notify": "🔔 Уведомления",
+    "set_digest": "📥 Время дайджестов", "set_cache": "🗄 Срок архива", "set_spam": "💬 Лимит .спам",
+    "set_spam_delay": "⏱ Пауза .спам",
+    "set_tz": "🌍 Часовой пояс",
+    "db_on": "💽 Копия базы: вкл ✅", "db_off": "💽 Копия базы: выкл ❌", "db_now": "📤 Копия базы сейчас", "un_minus": "Порог −1 ч", "un_plus": "Порог +1 ч",
+    "help_media": "👁 Сохранение", "help_contacts": "🔇 Контакты", "help_fun": "🎮 Фишки",
+    "help_modes": "💬 Автоответ", "help_account": "📊 Учёт",
 }
 
 
@@ -111,9 +166,9 @@ BTN = {
 
 def start(connected: bool) -> str:
     text = (
-        "🔑 <b>keykey</b>: твой личный менеджер\n\n"
-        "Я слежу за твоими чатами, ловлю удалённые и изменённые сообщения, "
-        "отвечаю за тебя, пока ты занят, и держу порядок в контактах."
+        f"{BRAND.split()[0]} <b>keykey</b>: твой личный менеджер\n\n"
+        "Ловлю удалённые и изменённые сообщения, сохраняю одноразовые, "
+        "отвечаю, пока ты занят."
     )
     if not connected:
         text += "\n\n⚠️ <b>Бизнес-аккаунт ещё не подключён</b>\n" + CONNECT_STEPS
@@ -128,118 +183,179 @@ CONNECT_STEPS = (
 
 
 def connect_howto() -> str:
-    return (
-        f"{head('🔌', 'Как подключить')}\n\n"
-        "Нужен <b>Telegram Premium</b>.\n\n"
-        f"{CONNECT_STEPS}\n\n"
-        "После подключения я пришлю подтверждение с выданными правами."
-    )
+    return f"{head('🔌', 'Как подключить')}\n\nНужен <b>Telegram Premium</b>.\n\n{CONNECT_STEPS}"
 
 
-def menu_card(mode: str, by_schedule: bool, autoreply_on: bool, unanswered: int, archived: int,
-              connected: bool, rights: dict[str, bool] | None) -> str:
+def menu_card(mode: str, by_schedule: bool, autoreply_on: bool, unanswered: int,
+              rights: Mapping[str, bool] | None) -> str:
     sched = " · по расписанию" if by_schedule else ""
-    if connected and rights:
-        r = (f"отвечать {'✅' if rights['reply'] else '❌'} · удалять свои {'✅' if rights['delete'] else '❌'} · "
-             f"удалять любые {'✅' if rights['delete_all'] else '❌'}")
-        biz = f"🔌 Бизнес: подключён\n🔐 Права: {r}"
+    if rights is None:
+        biz = "⚠️ Бизнес <b>не подключён</b>"
     else:
-        biz = "🔌 Бизнес: <b>не подключён</b>"
+        names = {"reply": "отвечать", "delete": "удалять свои", "delete_all": "удалять любые"}
+        lacking = [title for key, title in names.items() if not rights[key]]
+        biz = f"⚠️ Нет прав: {', '.join(lacking)}" if lacking else "🔌 Бизнес подключён, права ✅"
     return (
         f"{head('📋', 'Меню')}\n\n"
-        f"🌓 Режим: <b>{mode_label(mode)}</b>{sched}\n"
-        f"💬 Автоответ: {on_off(autoreply_on)}\n"
-        f"📥 Неотвеченных: <b>{unanswered}</b>\n"
-        f"🗄 В архиве: <b>{archived}</b> сообщений\n\n"
+        f"Режим: <b>{mode_label(mode)}</b>{sched}\n"
+        f"Автоответ: {on_off(autoreply_on)}\n"
+        f"📥 Ждут ответа: <b>{unanswered}</b>\n\n"
         f"{biz}"
     )
 
 
-HELP_BLOCKS: dict[str, tuple[str, str, list[tuple[str, str, str]]]] = {
-    # key: (icon, title, [(command, description, example)])
-    "contacts": ("🔇", "Управление контактами", [
-        (".мут / .mute", "удалять каждое новое сообщение человека (архив сохраняется)", ".мут"),
-        (".размут / .unmute", "снять мут", ".размут"),
-        (".тихо / .quiet", "без автоответа и пушей, архив тихо", ".тихо"),
-        (".громко / .loud", "снять «тихо»", ".громко"),
-        (".вип / .vip", "пуш на каждое сообщение", ".вип"),
-        (".игнор / .ignore", "без автоответа, пуши остаются", ".игнор"),
-        (".заметка / .note", "заметка к контакту", ".заметка должен 500"),
-        (".тег / .tag", "свой тег", ".тег клиент"),
-        (".снять / .untag", "убрать тег", ".снять клиент"),
-        (".карточка / .card", "карточка контакта в личку", ".карточка"),
-        (".сброс / .reset", "убрать все теги, мут и заметки", ".сброс"),
-    ]),
+HELP_BLOCKS: dict[str, tuple[str, str, list[tuple[str, str]], str]] = {
+    # key: (icon, title, [(example, description)], footer)
+    "media": ("👁", "Сохранение", [
+        (".", "ответом на одноразовое фото, видео или голосовое: файл придёт тебе"),
+        (".инфо", "что известно о собеседнике из вашей переписки (или .dox)"),
+    ], "Отвечай точкой до того, как откроешь файл.\n"
+       "🗑 Удалённые и ✏️ изменённые присылаю сам.\n"
+       "💾 Бэкап чата: карточка контакта → «Бэкап», затем «Скачать бэкап»."),
+    "contacts": ("🔇", "Контакты", [
+        (".мут", "удалять новые сообщения человека (.размут)"),
+        (".тихо", "без автоответа и уведомлений (.громко)"),
+        (".вип", "уведомлять о каждом сообщении (.невип)"),
+        (".игнор", "без автоответа (.неигнор)"),
+        (".заметка должен 500", "заметка к контакту"),
+        (".тег клиент", "свой тег (.снять клиент)"),
+        (".карточка", "карточка контакта"),
+        (".сброс", "убрать теги, мут и заметки"),
+    ], ""),
     "fun": ("🎮", "Фишки", [
-        (".спам / .spam", "N копий текста в чат, без лимита; пауза из настроек", ".спам 5 привет"),
-        (".спам N Xс", "своя пауза между копиями (секунды)", ".спам 20 2с привет"),
-        (".стоп / .stop", "остановить идущий спам в этом чате", ".стоп"),
-        (".печатает / .typing", "«печатает…» N секунд (до 60)", ".печатает 10"),
-        (".исчез / .vanish", "сообщение, которое удалится через N секунд", ".исчез 30 секрет"),
-        (".кубик / .dice", "бросить кубик", ".кубик"),
-        (".монетка / .coin", "орёл или решка", ".монетка"),
-    ]),
-    "modes": ("🌓", "Режимы и автоответ", [
-        ("/mode", "режим: work, sleep, busy, off", "/mode sleep"),
-        ("/set_reply", "текст автоответа режима", "/set_reply sleep Сплю, отвечу утром"),
-        ("/set_cooldown", "один ответ человеку за N часов", "/set_cooldown 24"),
-        ("/schedule", "окна автопереключения режима", "/schedule add sleep 00:00-08:00"),
-    ]),
+        (".спам 5 привет", "N копий текста"),
+        (".спам 20 2с привет", "то же с паузой 2 с"),
+        (".стоп", "остановить спам"),
+        (".печатает 10", "«печатает…» до 60 с"),
+        (".исчез 30 секрет", "сообщение исчезнет через 30 с"),
+        (".кубик", "бросить кубик"),
+        (".монетка", "орёл или решка"),
+    ], ""),
+    "modes": ("💬", "Автоответ", [
+        ("/mode sleep", "режим: work, sleep, busy, off"),
+        ("/set_reply sleep Сплю", "текст автоответа"),
+        ("/set_cooldown 24", "один ответ человеку за N часов"),
+        ("/schedule add sleep 00:00-08:00", "режим по расписанию"),
+    ], ""),
     "account": ("📊", "Учёт", [
-        ("/unanswered", "чаты без ответа", "/unanswered"),
-        ("/stats", "статистика: today, week, month, all", "/stats week"),
-        ("/search", "поиск по архиву", "/search договор"),
-        ("/export", "история чата файлом: txt, json, html", "/export @ivan html"),
-        ("/backup", "база и медиа файлами", "/backup"),
-    ]),
+        ("/unanswered", "чаты без ответа"),
+        ("/stats week", "статистика: today, week, month, all"),
+        ("/search договор", "поиск по архиву"),
+        ("/info @ivan", "всё о контакте"),
+        ("/export @ivan html", "история чата: txt, json, html"),
+        ("/backup", "список бэкапов"),
+        ("/db_backup", "копия базы сейчас"),
+    ], ""),
 }
 
 
 def help_main() -> str:
-    lines = [head("❓", "Шпаргалка"), ""]
-    for icon, title, cmds in HELP_BLOCKS.values():
-        names = " ".join(c[0].split(" / ")[0] for c in cmds)
-        lines.append(f"{icon} <b>{title}</b>\n{esc(names)}\n")
-    lines.append("Команды с точкой пиши прямо в чате с человеком: я выполню и удалю их.\n"
-                 "В личке со мной: <code>/mute @username</code>, <code>/card 123456</code>.\n"
-                 "Подробности по блоку: кнопки ниже.")
-    return "\n".join(lines)
+    return (f"{head('❓', 'Помощь')}\n\n"
+            "Команды с точкой пиши прямо в чате с человеком: выполню и удалю.\n"
+            "Команды с / пиши мне.\n\nВыбери раздел.")
 
 
 def help_block(key: str) -> str:
-    icon, title, cmds = HELP_BLOCKS[key]
+    icon, title, cmds, footer = HELP_BLOCKS[key]
     lines = [head(icon, title), ""]
-    for cmd, desc, example in cmds:
-        lines.append(f"<b>{esc(cmd)}</b> · {esc(desc)}\n<code>{esc(example)}</code>\n")
-    return "\n".join(lines).rstrip()
-
-
-def fun_screen() -> str:
-    return help_block("fun") + "\n\nФишки работают только в чате с человеком, не в личке со мной."
+    lines += [f"<code>{esc(example)}</code> {esc(desc)}" for example, desc in cmds]
+    if footer:
+        lines += ["", footer]
+    return "\n".join(lines)
 
 
 # ───────────────────────── archive notifications ─────────────────────────
 
-def deleted(who: str, when: str, text: str | None, kind: str | None, limit: int = QUOTE_LIMIT) -> str:
-    media = f"\n📎 {MEDIA_TITLE.get(kind or '', kind)}" if kind and kind != "text" else ""
-    return f"{head('🗑', 'Удалено')}\n{who} · {when}{media}\n{quote(text, limit)}"
+@dataclass(slots=True)
+class Details:
+    """What «Подробнее» adds to a notification."""
+
+    chat_id: int
+    sent: str
+    changed: str  # when it was deleted / edited, '' if neither
+    history: Sequence[tuple[str, str]]  # (earlier text, when it was replaced)
 
 
-def deleted_missing(chat: str, ids: Iterable[int]) -> str:
-    return f"{head('🗑', 'Удалено')}\n{chat}\nСообщения нет в кэше ({', '.join(map(str, ids))})"
+def _meta(d: Details, verb: str) -> str:
+    changed = f" · {verb} {d.changed}" if d.changed else ""
+    return f"🕓 {d.sent}{changed}\nID <code>{d.chat_id}</code>"
 
 
-def edited(who: str, when: str, old: str | None, new: str | None, media_changed: bool) -> str:
-    media = "\n📎 медиа заменено" if media_changed else ""
-    return f"{head('✏️', 'Изменено')}\n{who} · {when}{media}\n\nБыло:\n{quote(old)}\nСтало:\n{quote(new)}"
+def _history(d: Details) -> list[str]:
+    if not d.history:
+        return []
+    rows = [f"{when}: <s>{clip(text, 150) or '—'}</s>" for text, when in d.history[-3:]]
+    return ["Ранние версии:", expandable("\n".join(rows))]
 
 
-def edited_missing(chat: str, message_id: int, new: str | None) -> str:
-    return f"{head('✏️', 'Изменено')}\n{chat}\nСообщения нет в кэше ({message_id})\n\nСтало:\n{quote(new)}"
+def deleted(who: str, kind: str, text: str | None, own: bool = False, limit: int = QUOTE_LIMIT,
+            details: Details | None = None) -> str:
+    lines = [f"{head('🗑', 'Удалено')} · {who}"]
+    if details:
+        lines.append(_meta(details, "удалено"))
+    if own:
+        lines.append("<i>твоё сообщение</i>")
+    if kind != "text":
+        lines.append(f"📎 {MEDIA_TITLE.get(kind, kind)}")
+    if text or kind == "text":
+        lines.append(quote(text, limit))
+    if details:
+        lines += _history(details)
+    return "\n".join(lines)
 
 
-def vip(who: str, text: str | None) -> str:
-    return f"{head('⭐', 'Вип пишет')}\n{who}\n{quote(text)}"
+def batch_text(text: str | None, kind: str) -> str:
+    return truncate(text, 600) or f"[{MEDIA_TITLE.get(kind, kind)}]"
+
+
+def deleted_batch(who: str, items: Sequence[tuple[str, str, bool]], expanded: bool = False) -> str:
+    """items: (sent at, text, is own)."""
+    rows = [(f"<i>{when}</i>\n" if expanded else "") + ("<b>Ты:</b> " if own else "• ") + clip(text, 700)
+            for when, text, own in items]
+    title = f"Удалено {messages_word(len(items))}"
+    return f"{head('🗑', title)} · {who}\n{expandable(chr(10).join(rows))}"
+
+
+def deleted_missing(who: str, count: int) -> str:
+    return (f"{head('🗑', 'Удалено')} · {who}\n"
+            f"{messages_word(count)} не было в архиве, текст восстановить нельзя.")
+
+
+def edited(who: str, old: str | None, new: str | None, media_changed: bool, own: bool = False,
+           details: Details | None = None) -> str:
+    lines = [f"{head('✏️', 'Изменено')} · {who}"]
+    if details:
+        lines.append(_meta(details, "изменено"))
+    if own:
+        lines.append("<i>твоё сообщение</i>")
+    if media_changed:
+        lines.append("📎 медиа заменено")
+    lines += [quote(old, strike=True), quote(new)]
+    if details:
+        lines += _history(details)
+    return "\n".join(lines)
+
+
+def edited_missing(who: str, new: str | None) -> str:
+    return f"{head('✏️', 'Изменено')} · {who}\nПрежней версии нет в архиве.\n{quote(new)}"
+
+
+def vip(who: str, text: str | None, details: Details | None = None) -> str:
+    lines = [f"{head('⭐', 'Вип пишет')} · {who}"]
+    if details:
+        lines.append(_meta(details, ""))
+    lines.append(quote(text))
+    return "\n".join(lines)
+
+
+def rescued(who: str, caption: str | None) -> str:
+    text = f"{head('👁', 'Файл сохранён')} · {who}"
+    return f"{text}\n{quote(caption, 600)}" if caption else text
+
+
+def rescue_failed(who: str) -> str:
+    return warn(f"Telegram не отдал файл · {who}\n"
+                "Отвечай точкой до того, как откроешь. Некоторые одноразовые файлы боту не приходят совсем.")
 
 
 def media_resend_failed(kind: str) -> str:
@@ -404,24 +520,65 @@ def send_failed() -> str:
     return err("Telegram не принял сообщение. Подробности в логе.")
 
 
-# ───────────────────────── contact card ─────────────────────────
+# ───────────────────────── contact card / info ─────────────────────────
 
-def card(contact: dict, tags: Sequence[str], notes: Sequence[tuple[str, str]], first: str, last: str,
-         count: int, purged: int, icons: dict[str, str]) -> str:
-    tag_line = " ".join(f"{icons.get(t, '#')}{esc(t)}" for t in tags) or "нет"
+def _tags_line(tags: Sequence[str], icons: Mapping[str, str]) -> str:
+    return " ".join(f"{icons.get(t, '#')}{esc(t)}" for t in tags) or "нет"
+
+
+def _notes_block(notes: Sequence[tuple[str, str]]) -> list[str]:
+    if not notes:
+        return []
+    rows = [f"• {clip(text, 300)} <i>({when})</i>" for text, when in notes]
+    return ["\n📝 <b>Заметки</b>", expandable("\n".join(rows))]
+
+
+def card(contact: Mapping, tags: Sequence[str], notes: Sequence[tuple[str, str]], last: str, count: int,
+         purged: int, backup_on: bool, saved: int, icons: Mapping[str, str]) -> str:
+    uid = contact["user_id"]
+    username = contact.get("username")
+    ident = (f"@{esc(username)} · " if username else "") + f"ID <code>{uid}</code>"
+    backup = on_off(backup_on) + (f" · {messages_word(saved)}" if saved else "")
     lines = [
-        head("🪪", "Карточка контакта"), "",
-        person(contact.get("first_name"), contact.get("last_name"), contact.get("username"), contact["user_id"]),
-        "",
-        f"🏷 Теги: {tag_line}",
-        f"💬 Сообщений: <b>{count}</b>",
-        f"🗓 Первое: {first}\n🕓 Последнее: {last}",
+        f"{head('🪪', 'Карточка')} · {link(uid, contact.get('first_name'), contact.get('last_name'), username)}",
+        ident, "",
+        f"🏷 Теги: {_tags_line(tags, icons)}",
+        f"💬 В архиве: <b>{count}</b>" + (f" · последнее {last}" if count else ""),
+        f"💾 Бэкап: {backup}",
     ]
     if purged:
         lines.append(f"🔇 Зачищено мутом: <b>{purged}</b>")
-    if notes:
-        lines.append("\n📝 <b>Заметки</b>")
-        lines += [f"• {esc(text)} <i>({when})</i>" for text, when in notes]
+    lines += _notes_block(notes)
+    return "\n".join(lines)
+
+
+def info(contact: Mapping, counts: Mapping[str, int], hours: Sequence[int],
+         history: Sequence[tuple[str, str, str | None]], tags: Sequence[str], notes: Sequence[tuple[str, str]],
+         icons: Mapping[str, str], cache_days: int) -> str:
+    uid = contact["user_id"]
+    username = contact.get("username")
+    premium = {None: "неизвестно", 0: "нет", 1: "да"}[contact.get("is_premium")]
+    lines = [
+        f"{head('ℹ️', 'Инфо')} · {link(uid, contact.get('first_name'), contact.get('last_name'), username)}", "",
+        f"ID <code>{uid}</code> · {'@' + esc(username) if username else 'без username'}",
+        f"⭐ Premium: {premium}",
+        f"🌍 Язык приложения: {esc(contact.get('language_code') or 'неизвестно')}",
+    ]
+    if contact.get("phone"):
+        lines.append(f"📞 Телефон: <code>{esc(contact['phone'])}</code> (из присланного контакта)")
+    lines += [
+        "",
+        f"💬 В архиве ({cache_days} дн): от собеседника <b>{counts['theirs']}</b> · твоих <b>{counts['mine']}</b>",
+        f"🗑 Удалено у собеседника: <b>{counts['deleted']}</b> · ✏️ изменено: <b>{counts['edited']}</b>",
+    ]
+    chart = hours_chart(hours)
+    if chart:
+        lines += ["\n🕓 <b>Когда пишет</b>", chart]
+    if history:
+        rows = [f"{when[:10]}: {esc(name)}" + (f" @{esc(nick)}" if nick else "") for when, name, nick in history]
+        lines += ["\n🪪 <b>Имя и ник</b>", expandable("\n".join(rows))]
+    lines += ["", f"🏷 Теги: {_tags_line(tags, icons)}"]
+    lines += _notes_block(notes)
     return "\n".join(lines)
 
 
@@ -446,10 +603,10 @@ def mode_unknown() -> str:
     return err("Нет такого режима. Есть: work, sleep, busy, off")
 
 
-def modes_screen(current: str, by_schedule: bool) -> str:
-    sched = "\n🕒 Сейчас действует расписание." if by_schedule else ""
-    return (f"{head('🌓', 'Режимы')}\n\nАктивный: <b>{mode_label(current)}</b>{sched}\n\n"
-            "Нажми режим, чтобы включить. Ручной выбор действует до начала следующего окна расписания.")
+def modes_screen(current: str, by_schedule: bool, autoreply_on: bool) -> str:
+    sched = " · по расписанию" if by_schedule else ""
+    return (f"{head('💬', 'Автоответ')}\n\nРежим: <b>{mode_label(current)}</b>{sched}\n"
+            f"Автоответ: {on_off(autoreply_on)}\n\nНажми режим, чтобы включить.")
 
 
 def schedule_screen(enabled: bool, tz: str, rules: Sequence[tuple[int, str, str, str]]) -> str:
@@ -496,13 +653,13 @@ def schedule_toggled(on: bool) -> str:
 
 
 def reply_screen(replies: Sequence[tuple[str, str, bool]], current: str, cooldown: float, enabled: bool) -> str:
-    lines = [head("💬", "Автоответ"), "", f"Статус: {on_off(enabled)} · период {cooldown:g} ч на человека", ""]
+    lines = [head("✏️", "Тексты автоответа"), "",
+             f"Автоответ: {on_off(enabled)} · раз в {cooldown:g} ч на человека", ""]
     for mode, text, on in replies:
         if mode == "off":
             continue
         mark = " 👈 сейчас" if mode == current else ""
         lines.append(f"{mode_label(mode)} {'✅' if on else '❌'}{mark}\n{quote(text, 300) if text else '<i>пусто</i>'}")
-    lines.append("Кнопка режима включает или выключает его ответ.")
     return "\n".join(lines)
 
 
@@ -532,10 +689,6 @@ def reply_toggled(mode: str, on: bool) -> str:
 
 def toggle_bad() -> str:
     return err("Формат: <code>/toggle_reply sleep on</code>")
-
-
-def show_reply(replies: Sequence[tuple[str, str, bool]], current: str, cooldown: float, enabled: bool) -> str:
-    return reply_screen(replies, current, cooldown, enabled)
 
 
 def cooldown_set(hours: float) -> str:
@@ -589,11 +742,11 @@ def status(conns: Sequence[tuple[bool, bool, bool, bool]], mode: str, by_schedul
 # ───────────────────────── contacts screens ─────────────────────────
 
 def contacts_screen(rows: Sequence[tuple[str, str]]) -> str:
-    lines = [head("🏷", "Контакты и теги"), ""]
+    lines = [head("👥", "Контакты"), ""]
     if not rows:
         lines.append("Контактов пока нет: они появятся, когда тебе напишут.")
     else:
-        lines.append("Последние 10. Нажми, чтобы открыть карточку.\n")
+        lines.append("Последние 10. Нажми на имя.\n")
         lines += [f"• {name} {tags}".rstrip() for name, tags in rows]
     return "\n".join(lines)
 
@@ -617,7 +770,7 @@ def note_preview(name: str, text: str) -> str:
 
 
 def reset_confirm(name: str) -> str:
-    return f"{head('🧹', 'Сбросить контакт?')}\n\n{name}\nУберу все теги, мут и заметки. Архив останется."
+    return f"{head('🧹', 'Сбросить контакт?')}\n\n{name}\nУберу все теги, мут и заметки. Архив и бэкап останутся."
 
 
 # ───────────────────────── unanswered / digest ─────────────────────────
@@ -628,12 +781,12 @@ def unanswered(items: Sequence[tuple[str, int, str]], hours: float) -> str:
     if not items:
         lines.append(f"Все отвечены ✅ (порог {hours:g} ч)")
         return "\n".join(lines)
-    lines.append(f"Ждут ответа дольше {hours:g} ч: <b>{len(items)}</b>\n")
-    for name, wait, preview in items[:15]:
-        lines.append(f"{name} · ⏳ {waited(wait)}\n<i>{esc(truncate(preview, 80))}</i>\n")
-    if len(items) > 15:
-        lines.append(f"…и ещё {len(items) - 15}")
-    return "\n".join(lines).rstrip()
+    lines.append(f"Ждут дольше {hours:g} ч: <b>{len(items)}</b>\n")
+    for name, wait, preview in items[:10]:
+        lines.append(f"{name} · ⏳ {waited(wait)}\n<i>{clip(preview, 60)}</i>")
+    if len(items) > 10:
+        lines.append(f"…и ещё {len(items) - 10}")
+    return "\n".join(lines)
 
 
 def digest(morning: bool, items: Sequence[tuple[str, int]], total: int, purged: int, deleted_n: int,
@@ -674,26 +827,16 @@ PERIOD_TITLE = {"today": "сегодня", "week": "неделя", "month": "м�
 def stats(period: str, incoming: int, outgoing: int, top: Sequence[tuple[str, int]], buckets: Sequence[int],
           deleted_n: int, edited_n: int, autoreplies: int, purged: int, unanswered_now: int) -> str:
     lines = [head("📊", f"Статистика · {PERIOD_TITLE.get(period, period)}"), "",
-             f"📨 Входящих: <b>{incoming}</b>\n📤 Исходящих: <b>{outgoing}</b>", ""]
+             f"📨 Входящих: <b>{incoming}</b> · 📤 исходящих: <b>{outgoing}</b>",
+             f"🗑 Удалённых: <b>{deleted_n}</b> · ✏️ изменённых: <b>{edited_n}</b>",
+             f"💬 Автоответов: <b>{autoreplies}</b> · 🔇 мутом: <b>{purged}</b>",
+             f"📥 Неотвеченных сейчас: <b>{unanswered_now}</b>"]
     if top:
-        lines.append("👥 <b>Топ-5 собеседников</b>")
+        lines.append("\n👥 <b>Топ-5</b>")
         lines += [f"{i}. {esc(name)} · {n}" for i, (name, n) in enumerate(top, 1)]
-        lines.append("")
-    peak = max(buckets) if buckets else 0
-    if peak:
-        lines.append("🕓 <b>Активность по часам</b>")
-        rows = []
-        for i, n in enumerate(buckets):
-            bar = "█" * round(n / peak * 12) if n else ""
-            rows.append(f"{i * 2:02d}–{i * 2 + 2:02d} {bar:<12} {n}")
-        lines.append("<pre>" + "\n".join(rows) + "</pre>\n")
-    lines += [
-        f"🗑 Удалённых поймано: <b>{deleted_n}</b>",
-        f"✏️ Изменённых поймано: <b>{edited_n}</b>",
-        f"🔇 Зачищено мутом: <b>{purged}</b>",
-        f"💬 Автоответов: <b>{autoreplies}</b>",
-        f"📥 Неотвеченных сейчас: <b>{unanswered_now}</b>",
-    ]
+    chart = hours_chart(buckets)
+    if chart:
+        lines += ["\n🕓 <b>По часам</b>", chart]
     return "\n".join(lines)
 
 
@@ -701,7 +844,7 @@ def stats_bad() -> str:
     return err("Формат: <code>/stats week</code> (today, week, month, all)")
 
 
-# ───────────────────────── search / export / backup ─────────────────────────
+# ───────────────────────── search / export ─────────────────────────
 
 def search(query: str, rows: Sequence[tuple[str, str, str, bool]]) -> str:
     """rows: (chat_name_html, when, text, deleted)."""
@@ -712,7 +855,7 @@ def search(query: str, rows: Sequence[tuple[str, str, str, bool]]) -> str:
     lines.append(f"По «{esc(query)}»: {len(rows)}\n")
     for chat, when, text, gone in rows:
         mark = " 🗑" if gone else ""
-        lines.append(f"{chat} · {when}{mark}\n<i>{esc(truncate(text, 120))}</i>\n")
+        lines.append(f"{chat} · {when}{mark}\n<i>{clip(text, 120)}</i>\n")
     return "\n".join(lines).rstrip()
 
 
@@ -729,7 +872,7 @@ def export_empty() -> str:
 
 
 def export_caption(name: str, count: int, fmt: str) -> str:
-    return f"{head('📤', 'Экспорт чата')}\n{name} · {count} сообщений · {fmt}"
+    return f"{head('📤', 'Экспорт чата')}\n{name} · {messages_word(count)} · {fmt}"
 
 
 def export_pick_contact() -> str:
@@ -748,65 +891,79 @@ EXPORT_LABELS = {"out": "Я", "edited": "изменено", "deleted": "удал
                  "media": "медиа", "history": "история правок"}
 
 
-def backup_screen(auto: bool, at: str, last: str) -> str:
-    return (f"{head('💾', 'Бэкап и экспорт')}\n\n"
-            f"Автобэкап: {on_off(auto)} · в {at}\nПоследний бэкап: {last}\n\n"
-            "Бэкап: база SQLite + zip с медиа, частями до 49 МБ.")
+# ───────────────────────── per-chat backup ─────────────────────────
+
+BACKUP_HTML = {"deleted": "удалено", "edited": "изменено", "not_saved": "не сохраняется"}
 
 
-def backup_started() -> str:
-    return f"{head('💾', 'Бэкап')}\n\nСобираю базу и медиа…"
+def backup_subtitle(count: int, part: int, total: int) -> str:
+    suffix = f" · часть {part} из {total}" if total > 1 else ""
+    return f"{messages_word(count)}{suffix}"
 
 
-def backup_caption(name: str, part: int, total: int) -> str:
-    suffix = f" · часть {part}/{total}" if total > 1 else ""
-    return f"{head('💾', 'Бэкап')}\n{esc(name)}{suffix}"
+def backup_caption(name: str, count: int, part: int, total: int) -> str:
+    return (f"{head('💾', 'Бэкап')} · {name}\n{backup_subtitle(count, part, total)}\n"
+            "Распакуй zip и открой <code>chat.html</code>.")
 
 
-def backup_done(files: int, split: bool) -> str:
-    extra = "\nСклей части: <code>cat file.zip.* &gt; file.zip</code> (Windows: <code>copy /b</code>)" if split else ""
-    return ok(f"Бэкап готов: {files} файлов{extra}")
+def backups_screen(rows: Sequence[tuple[str, int, bool]]) -> str:
+    """rows: (name, saved messages, enabled)."""
+    lines = [head("💾", "Бэкапы"), ""]
+    if not rows:
+        lines.append("Пока ни одного. Открой карточку контакта и нажми «💾 Бэкап».")
+    else:
+        lines += [f"{'✅' if on else '⏸'} {esc(name)} · {messages_word(n)}" for name, n, on in rows]
+    return "\n".join(lines)
+
+
+def backup_empty() -> str:
+    return warn("В бэкапе этого чата пока пусто.")
 
 
 def backup_failed() -> str:
     return err("Бэкап не удался. Подробности в логе.")
 
 
-def backup_auto_set(on: bool) -> str:
-    return ok(f"Автобэкап {on_off(on)}")
+def db_backup_caption(filename: str, part: int, total: int) -> str:
+    text = f"{head('🗄', 'Копия базы')}\n<code>{esc(filename)}</code>"
+    if total > 1:
+        text += f"\nЧасть {part} из {total}: склей части по порядку в один .db"
+    return text
 
 
-def backup_auto_bad() -> str:
-    return err("Формат: <code>/backup_auto on</code> или <code>off</code>")
-
-
-def backup_pick_time() -> str:
-    return f"{head('🕓', 'Время автобэкапа')}\n\nВыбери час:"
-
-
-def backup_time_set(hm: str) -> str:
-    return ok(f"Автобэкап в {hm}")
+def db_backup_failed() -> str:
+    return err("Копия базы не удалась. Подробности в логе.")
 
 
 # ───────────────────────── settings ─────────────────────────
 
 def settings_screen(digest_times: Sequence[str], unanswered_hours: float, cache_days: int, max_spam: int,
-                    spam_delay: float, tz: str, notify_edits: bool) -> str:
+                    spam_delay: float, tz: str, db_backup_time: str | None) -> str:
+    daily = f"каждый день в {db_backup_time}" if db_backup_time else "выкл"
     return (
         f"{head('⚙️', 'Настройки')}\n\n"
         f"📥 Дайджесты: <b>{', '.join(digest_times) or 'выкл'}</b>\n"
         f"⏳ Порог неотвеченных: <b>{unanswered_hours:g} ч</b>\n"
-        f"🗄 Хранение архива: <b>{cache_days} дн</b> (кроме вип и keep)\n"
-        f"💬 Лимит .спам: <b>{max_spam or 'без лимита'}</b>\n"
-        f"⏱ Пауза .спам: <b>{spam_delay:g} с</b>\n"
-        f"🌍 Часовой пояс: <b>{esc(tz)}</b>\n"
-        f"✏️ Уведомления об изменениях: {on_off(notify_edits)}"
+        f"🗄 Срок архива: <b>{cache_days} дн</b> (кроме вип и keep)\n"
+        f"💽 Копия базы: <b>{daily}</b>\n"
+        f"💬 .спам: <b>{max_spam or 'без лимита'}</b>, пауза <b>{spam_delay:g} с</b>\n"
+        f"🌍 Часовой пояс: <b>{esc(tz)}</b>"
     )
+
+
+def notifications_screen() -> str:
+    return f"{head('🔔', 'Уведомления')}\n\nО чём писать тебе. Нажми, чтобы переключить."
+
+
+def notify_label(event: str, own: bool) -> str:
+    if event == "deleted":
+        return "Мои удалённые" if own else "Удалённые собеседника"
+    return "Мои правки" if own else "Правки собеседника"
 
 
 SETTING_PROMPTS = {
     "digest": ("📥", "Время дайджестов", "Пришли время через запятую.\nПример: <code>09:00, 21:00</code>"),
-    "cache": ("🗄", "Хранение архива", "Сколько дней хранить архив и медиа? От 1 до 3650.\nПример: <code>30</code>"),
+    "cache": ("🗄", "Срок архива", "Сколько дней хранить архив и медиа? От 1 до 3650.\nПример: <code>30</code>"),
     "spam": ("💬", "Лимит .спам", "Максимум копий в одной команде .спам.\n<code>0</code> = без лимита.\n"
                                   "Пример: <code>0</code> или <code>100</code>"),
     "spam_delay": ("⏱", "Пауза .спам", "Пауза между копиями в секундах, от 0 до 3600.\n"
@@ -829,6 +986,8 @@ def setting_invalid(key: str) -> str:
     icon, title, hint = SETTING_PROMPTS[key]
     return f"{head(icon, title)}\n\n❌ Не подходит.\n{hint}"
 
+
+# ───────────────────────── toasts ─────────────────────────
 
 def saved() -> str:
     return "✅ Сохранено"
@@ -858,5 +1017,25 @@ def toast_stale() -> str:
     return "Кнопка устарела, открой /menu"
 
 
-def need_connection() -> str:
-    return err("Бизнес-аккаунт не подключён. /start покажет, как подключить.")
+def toast_expired() -> str:
+    return "Подробности уже удалены из архива"
+
+
+def toast_mute(on: bool) -> str:
+    return "🔇 Мут включён" if on else "Мут снят"
+
+
+def toast_db_backup(on: bool) -> str:
+    return "💽 Копия базы раз в сутки" if on else "Копия базы выключена"
+
+
+def toast_backup_on() -> str:
+    return "💾 Бэкап включён, копирую архив…"
+
+
+def toast_backup_off() -> str:
+    return "Бэкап выключен. Сохранённое осталось"
+
+
+def toast_backup_building() -> str:
+    return "📦 Собираю zip…"

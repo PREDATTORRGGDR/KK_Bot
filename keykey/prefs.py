@@ -85,15 +85,23 @@ class Prefs:
 
     @property
     def backup_auto(self) -> bool:
+        """Send the database copy every day."""
         return self._v.get("backup_auto", "1") == "1"
 
     @property
     def backup_time(self) -> str:
         return self._v.get("backup_time", "04:00")
 
-    @property
-    def notify_edits(self) -> bool:
-        return self._v.get("notify_edits", "1") == "1"
+    def notify(self, event: str, own: bool) -> bool:
+        """Should the owner hear about 'deleted' / 'edited' messages (the other side's or their own)?"""
+        default = self.config.notify_own if own else True
+        return self._v.get(self.notify_key(event, own), "1" if default else "0") == "1"
+
+    @staticmethod
+    def notify_key(event: str, own: bool) -> str:
+        if own:
+            return f"notify_own_{event}"
+        return "notify_edits" if event == "edited" else "notify_deleted"
 
     @property
     def autoreply_on(self) -> bool:
@@ -119,14 +127,11 @@ class Prefs:
     async def set_digest_times(self, times: list[str]) -> None:
         await self._set("digest_times", ",".join(times))
 
+    async def toggle_notify(self, event: str, own: bool) -> None:
+        await self._set(self.notify_key(event, own), "0" if self.notify(event, own) else "1")
+
     async def set_backup_auto(self, on: bool) -> None:
         await self._set("backup_auto", "1" if on else "0")
-
-    async def set_backup_time(self, hm: str) -> None:
-        await self._set("backup_time", hm)
-
-    async def set_notify_edits(self, on: bool) -> None:
-        await self._set("notify_edits", "1" if on else "0")
 
     async def set_autoreply_on(self, on: bool) -> None:
         await self._set("autoreply_on", "1" if on else "0")

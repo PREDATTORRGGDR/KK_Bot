@@ -10,13 +10,15 @@ import logging
 import re
 from typing import Awaitable, Callable
 
-from aiogram.types import Message
+from aiogram.types import InlineKeyboardMarkup, Message
 
 from keykey import texts as T
 from keykey.container import Services
+from keykey.handlers import screens as S
 from keykey.services.connections import ConnectionInfo
 from keykey.services.contacts import normalize_tag
 from keykey.services.fun import SPAM_DELAY_MAX, TYPING_MAX, VANISH_MAX, VANISH_MIN
+from keykey.services.media import ONE_TIME_KINDS, extract_media, is_one_time
 from keykey.tags import TAG_REGISTRY
 from keykey.utils import notify_owner
 
@@ -31,6 +33,7 @@ ACTIONS: dict[str, str] = {
     "тег": "tag", "tag": "tag",
     "снять": "untag", "untag": "untag",
     "карточка": "card", "card": "card",
+    "инфо": "info", "info": "info", "dox": "info", "докс": "info",
     "сброс": "reset", "reset": "reset",
     "спам": "spam", "spam": "spam",
     "стоп": "stop", "stop": "stop",
@@ -80,7 +83,8 @@ async def add_note(svc: Services, user_id: int, text: str) -> str:
 
 # ───────── chat command execution ─────────
 
-Handler = Callable[[Services, ConnectionInfo, int, str], Awaitable[str]]
+Reply = str | tuple[str, InlineKeyboardMarkup]
+Handler = Callable[[Services, ConnectionInfo, int, str], Awaitable[Reply]]
 
 
 async def _note(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> str:
@@ -101,8 +105,12 @@ async def _untag(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -
     return (await set_tag(svc, chat_id, tag, False))[1]
 
 
-async def _card(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> str:
-    return await svc.contacts.card_text(chat_id)
+async def _card(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> Reply:
+    return await S.card(svc, chat_id)
+
+
+async def _info(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> Reply:
+    return await S.info(svc, chat_id)
 
 
 async def _reset(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> str:
@@ -184,7 +192,7 @@ async def _coin(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) ->
 
 
 HANDLERS: dict[str, Handler] = {
-    "note": _note, "tag": _tag, "untag": _untag, "card": _card, "reset": _reset,
+    "note": _note, "tag": _tag, "untag": _untag, "card": _card, "info": _info, "reset": _reset,
     "spam": _spam, "stop": _stop, "typing": _typing, "vanish": _vanish, "dice": _dice, "coin": _coin,
 }
 
@@ -205,14 +213,7 @@ async def handle_chat_command(message: Message, conn: ConnectionInfo, svc: Servi
         await notify_owner(svc.bot, svc.config, T.unknown_cmd())
         return True
 
-    # Delete the command message FIRST: mark it (ms, local DB), send the delete request, and only
-    # then run the action in parallel, so the command disappears as fast as Telegram allows.
-    deleting = None
-    if conn.can_delete:
-        ids = [message.message_id]
-        ts = await svc.archive.mark_bot_deleted(chat_id, ids, "command")
-        deleting = asyncio.create_task(svc.archive.delete_marked(conn, chat_id, ids, ts))
-        await asyncio.sleep(0)  # let the delete request leave before the action starts
+    deleting = await delete_command(message, conn, svc)
 
     if word in TAG_WORDS:
         tag, on = TAG_WORDS[word]
@@ -228,7 +229,66 @@ async def handle_chat_command(message: Message, conn: ConnectionInfo, svc: Servi
                 logger.exception("Chat command .%s failed", word)
                 reply = T.send_failed()
 
+    markup = None
+    if isinstance(reply, tuple):
+        reply, markup = reply
     if deleting is None or not await deleting:
         reply += T.command_left()
-    await notify_owner(svc.bot, svc.config, reply)
+    await notify_owner(svc.bot, svc.config, reply, reply_markup=markup)
     return True
+
+
+async def delete_command(message: Message, conn: ConnectionInfo, svc: Services) -> asyncio.Task[bool] | None:
+    """Delete the command message FIRST: mark it (ms, local DB), send the delete request, and only
+    then let the action run in parallel, so the command disappears as fast as Telegram allows."""
+    if not conn.can_delete:
+        return None
+    chat_id, ids = message.chat.id, [message.message_id]
+    ts = await svc.archive.mark_bot_deleted(chat_id, ids, "command")
+    deleting = asyncio.create_task(svc.archive.delete_marked(conn, chat_id, ids, ts))
+    await asyncio.sleep(0)  # let the delete request leave before the action starts
+    return deleting
+
+
+# ───────── one-time media: «.» as a reply ─────────
+
+def is_rescue_dot(message: Message) -> bool:
+    """A lone «.» replying to something that is not plain content (media, or an emptied one-time file)."""
+    reply = message.reply_to_message
+    if message.sender_business_bot is not None or reply is None or (message.text or "").strip() != ".":
+        return False
+    return not (reply.text or reply.contact or reply.location or reply.venue or reply.poll or reply.dice)
+
+
+async def handle_rescue(message: Message, conn: ConnectionInfo, svc: Services) -> None:
+    deleting = await delete_command(message, conn, svc)
+    try:
+        sent = await svc.archive.rescue(message.reply_to_message, conn.id, manual=True)
+    except Exception:
+        logger.exception("Rescue in chat %s failed", message.chat.id)
+        sent = False
+    problems = []
+    if not sent:
+        problems.append(T.rescue_failed(await svc.archive.contact_link(message.chat.id)))
+    if deleting is None or not await deleting:
+        problems.append(T.command_left().strip())
+    if problems:
+        await notify_owner(svc.bot, svc.config, "\n".join(problems))
+
+
+async def auto_rescue(message: Message, conn: ConnectionInfo, svc: Services) -> None:
+    """Any other reply of the owner to the contact's one-time / protected media saves it once, silently."""
+    original = message.reply_to_message
+    if original is None or message.sender_business_bot is not None:
+        return
+    if original.from_user is None or original.from_user.id == svc.config.owner_id:
+        return
+    media = extract_media(original)
+    if media is None or media.kind not in ONE_TIME_KINDS:
+        return
+    if not (is_one_time(original) or original.has_protected_content):
+        return
+    try:
+        await svc.archive.rescue(original, conn.id, manual=False)
+    except Exception:
+        logger.exception("Auto rescue in chat %s failed", message.chat.id)

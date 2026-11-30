@@ -23,7 +23,7 @@ from keykey.prefs import parse_times, valid_tz
 from keykey.services.export import FORMATS
 from keykey.services.modes import MODES
 from keykey.services.stats import PERIODS
-from keykey.utils import safe_handler
+from keykey.utils import NO_PREVIEW, notify_owner, safe_handler
 
 logger = logging.getLogger("keykey.menu")
 
@@ -37,7 +37,7 @@ class Input(StatesGroup):
 async def edit(cb: CallbackQuery, text: str, markup: InlineKeyboardMarkup | None) -> None:
     """Edit the panel message; ignore 'not modified'."""
     try:
-        await cb.message.edit_text(text, reply_markup=markup)
+        await cb.message.edit_text(text, reply_markup=markup, link_preview_options=NO_PREVIEW)
     except TelegramBadRequest as exc:
         if "not modified" not in str(exc):
             raise
@@ -46,10 +46,15 @@ async def edit(cb: CallbackQuery, text: str, markup: InlineKeyboardMarkup | None
 async def edit_panel(svc: Services, chat_id: int, message_id: int, text: str,
                      markup: InlineKeyboardMarkup | None) -> None:
     try:
-        await svc.bot.edit_message_text(text=text, chat_id=chat_id, message_id=message_id, reply_markup=markup)
+        await svc.bot.edit_message_text(text=text, chat_id=chat_id, message_id=message_id, reply_markup=markup,
+                                        link_preview_options=NO_PREVIEW)
     except TelegramBadRequest as exc:
         if "not modified" not in str(exc):
             raise
+
+
+async def send_screen(message: Message, screen: tuple[str, InlineKeyboardMarkup]) -> None:
+    await message.answer(screen[0], reply_markup=screen[1], link_preview_options=NO_PREVIEW)
 
 
 async def show_unanswered_edit(cb: CallbackQuery, svc: Services) -> None:
@@ -114,11 +119,6 @@ async def a_help(cb, svc, v, state):
 @action("hb")
 async def a_help_block(cb, svc, v, state):
     await edit(cb, *await S.help_block(svc, v[0]))
-
-
-@action("fun")
-async def a_fun(cb, svc, v, state):
-    await edit(cb, *await S.fun(svc))
 
 
 # modes + schedule
@@ -283,45 +283,41 @@ async def a_stats(cb, svc, v, state):
     await edit(cb, *await S.stats(svc, period))
 
 
-# backup / export
+# per-chat backup / info / export
 
-@action("bk")
-async def a_backup(cb, svc, v, state):
-    await edit(cb, *await S.backup(svc))
+@action("info")
+async def a_info(cb, svc, v, state):
+    await edit(cb, *await S.info(svc, int(v[0])))
 
 
-@action("bk_now")
-async def a_backup_now(cb, svc, v, state):
-    await cb.answer()
-    await edit(cb, T.backup_started(), None)
-    try:
-        files, split = await svc.backup.run()
-        text = T.backup_done(files, split)
-    except Exception:
-        logger.exception("Backup failed")
-        text = T.backup_failed()
-    _, markup = await S.backup(svc)
-    await edit(cb, text, markup)
+@action("bkl")
+async def a_backups(cb, svc, v, state):
+    await edit(cb, *await S.backups(svc))
+
+
+@action("bkt")
+async def a_backup_toggle(cb, svc, v, state):
+    uid = int(v[0])
+    if await svc.backup.enabled(uid):
+        await svc.backup.disable(uid)
+        await edit(cb, *await S.card(svc, uid))
+        return T.toast_backup_off()
+    await cb.answer(T.toast_backup_on())  # copying the archive can take a while
+    await svc.backup.enable(uid)
+    await edit(cb, *await S.card(svc, uid))
     return ""
 
 
-@action("bk_auto")
-async def a_backup_auto(cb, svc, v, state):
-    await svc.prefs.set_backup_auto(not svc.prefs.backup_auto)
-    await edit(cb, *await S.backup(svc))
-    return T.toast_done()
-
-
-@action("bk_time")
-async def a_backup_time(cb, svc, v, state):
-    await edit(cb, T.backup_pick_time(), K.hours("bk_h", [], ("bk",)))
-
-
-@action("bk_h")
-async def a_backup_hour(cb, svc, v, state):
-    await svc.prefs.set_backup_time(f"{v[0]}:00")
-    await edit(cb, *await S.backup(svc))
-    return T.toast_done()
+@action("bkd")
+async def a_backup_download(cb, svc, v, state):
+    await cb.answer(T.toast_backup_building())
+    try:
+        if await svc.backup.send(int(v[0])) is None:
+            await notify_owner(svc.bot, svc.config, T.backup_empty())
+    except Exception:
+        logger.exception("Backup of %s failed", v[0])
+        await notify_owner(svc.bot, svc.config, T.backup_failed())
+    return ""
 
 
 @action("ex")
@@ -343,12 +339,12 @@ async def a_export_format(cb, svc, v, state):
     contact = await svc.contacts.get(uid)
     result = await svc.export.export_chat(uid, fmt)
     if result is None:
-        await edit(cb, T.export_empty(), K.only_back("ex"))
+        await edit(cb, T.export_empty(), K.only_back("ct", uid))
         return ""
     data, filename, count = result
     await svc.bot.send_document(svc.config.owner_id, BufferedInputFile(data, filename),
                                 caption=T.export_caption(contact.label, count, fmt))
-    await edit(cb, T.export_sent(contact.label), K.only_back("bk"))
+    await edit(cb, T.export_sent(contact.label), K.only_back("ct", uid))
     return T.toast_sent()
 
 
@@ -375,11 +371,83 @@ async def a_unanswered_hours(cb, svc, v, state):
     return T.toast_done()
 
 
-@action("edits")
-async def a_edits(cb, svc, v, state):
-    await svc.prefs.set_notify_edits(not svc.prefs.notify_edits)
+@action("dbt")
+async def a_db_backup_toggle(cb, svc, v, state):
+    on = not svc.prefs.backup_auto
+    await svc.prefs.set_backup_auto(on)
     await edit(cb, *await S.settings(svc))
+    return T.toast_db_backup(on)
+
+
+@action("dbn")
+async def a_db_backup_now(cb, svc, v, state):
+    await cb.answer(T.toast_backup_building())
+    try:
+        await svc.db_backup.run()
+    except Exception:
+        logger.exception("Database backup failed")
+        await notify_owner(svc.bot, svc.config, T.db_backup_failed())
+    return ""
+
+
+@action("ntf")
+async def a_notifications(cb, svc, v, state):
+    await edit(cb, *await S.notifications(svc))
+
+
+@action("ntf_t")
+async def a_notifications_toggle(cb, svc, v, state):
+    event, own = v[0], v[1] == "1"
+    if (event, own) not in S.NOTIFY_SWITCHES:
+        return T.toast_stale()
+    await svc.prefs.toggle_notify(event, own)
+    await edit(cb, *await S.notifications(svc))
     return T.toast_done()
+
+
+# buttons under notifications: the notification itself stays in the chat
+
+@action("ncard")
+async def a_notice_card(cb, svc, v, state):
+    text, markup = await S.card(svc, int(v[0]))
+    await svc.bot.send_message(svc.config.owner_id, text, reply_markup=markup, link_preview_options=NO_PREVIEW)
+
+
+@action("nmute")
+async def a_notice_mute(cb, svc, v, state):
+    uid, notice_id, opened = int(v[0]), int(v[1]), v[2] == "1"
+    on = "mute" not in await svc.contacts.tags(uid)
+    ok, _text = await set_tag(svc, uid, "mute", on)
+    if not ok:
+        return T.toast_need_rights()
+    row = await svc.notices.get(notice_id)
+    markup = await svc.notices.keyboard(uid, notice_id, bool(row and row["expanded"]), opened)
+    await cb.message.edit_reply_markup(reply_markup=markup)
+    return T.toast_mute(on)
+
+
+async def toggle_notice(cb: CallbackQuery, svc: Services, notice_id: int, opened: bool) -> str | None:
+    """«Подробнее» / «Скрыть»: swap the two stored renderings inside the same message."""
+    row = await svc.notices.get(notice_id)
+    if row is None or not row["expanded"]:
+        return T.toast_expired()
+    text = row["expanded"] if opened else row["compact"]
+    markup = await svc.notices.keyboard(row["chat_id"], notice_id, True, opened)
+    if cb.message.text is None:  # media notification: the text lives in the caption
+        await cb.message.edit_caption(caption=text, reply_markup=markup)
+    else:
+        await edit(cb, text, markup)
+    return None
+
+
+@action("nmore")
+async def a_notice_more(cb, svc, v, state):
+    return await toggle_notice(cb, svc, int(v[0]), True)
+
+
+@action("nless")
+async def a_notice_less(cb, svc, v, state):
+    return await toggle_notice(cb, svc, int(v[0]), False)
 
 
 @action("save")
@@ -448,21 +516,18 @@ def get_router(config: Config) -> Router:
     @safe_handler
     async def cmd_start(message: Message, svc: Services, state: FSMContext) -> None:
         await state.clear()
-        text, markup = await S.start(svc)
-        await message.answer(text, reply_markup=markup)
+        await send_screen(message, await S.start(svc))
 
     @router.message(Command("menu"))
     @safe_handler
     async def cmd_menu(message: Message, svc: Services, state: FSMContext) -> None:
         await state.clear()
-        text, markup = await S.menu(svc)
-        await message.answer(text, reply_markup=markup)
+        await send_screen(message, await S.menu(svc))
 
     @router.message(Command("help"))
     @safe_handler
     async def cmd_help(message: Message, svc: Services) -> None:
-        text, markup = await S.help_main(svc)
-        await message.answer(text, reply_markup=markup)
+        await send_screen(message, await S.help_main(svc))
 
     @router.message(StateFilter(Input.value), F.text, ~F.text.startswith("/"))
     @safe_handler
@@ -484,7 +549,8 @@ def get_router(config: Config) -> Router:
 
         if kind == "search":
             found = await svc.contacts.search(raw)
-            markup = K.contacts([(c.user_id, svc.contacts.display(c)) for c in found], back_to="contacts")
+            markup = K.contacts([(c.user_id, svc.contacts.display(c)) for c in found], back_to="contacts",
+                                backups=False)
             if found:
                 await state.clear()
             await edit_panel(svc, chat_id, panel, T.search_results(raw, len(found)), markup)
@@ -524,8 +590,8 @@ def get_router(config: Config) -> Router:
             if handler is None or cb.message is None:
                 toast = T.toast_stale()
             else:
-                if callback_data.a not in ("save",) and await state.get_state() and callback_data.a not in (
-                        "c_search", "rp_m", "note", "set_in"):
+                keeps_input = ("save", "c_search", "rp_m", "note", "set_in", "ncard", "nmute", "nmore", "nless")
+                if callback_data.a not in keeps_input and await state.get_state():
                     await state.clear()  # any navigation cancels pending input
                 toast = await handler(cb, svc, values, state)
         except Exception:
