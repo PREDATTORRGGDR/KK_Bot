@@ -19,6 +19,7 @@ from keykey.services.connections import ConnectionInfo
 from keykey.services.contacts import normalize_tag
 from keykey.services.fun import SPAM_DELAY_MAX, TYPING_MAX, VANISH_MAX, VANISH_MIN
 from keykey.services.media import ONE_TIME_KINDS, extract_media, is_one_time
+from keykey.services.templates import Template, normalize_name
 from keykey.tags import TAG_REGISTRY
 from keykey.utils import notify_owner
 
@@ -36,6 +37,7 @@ ACTIONS: dict[str, str] = {
     "инфо": "info", "info": "info", "dox": "info", "докс": "info",
     "сброс": "reset", "reset": "reset",
     "контакт": "share", "contact": "share",
+    "заготовки": "templates", "шаблоны": "templates", "templates": "templates",
     "спам": "spam", "spam": "spam",
     "стоп": "stop", "stop": "stop",
     "печатает": "typing", "typing": "typing",
@@ -82,6 +84,16 @@ async def add_note(svc: Services, user_id: int, text: str) -> str:
     return T.note_added((await svc.contacts.get(user_id)).name)
 
 
+def check_template_name(raw: str) -> tuple[str | None, str]:
+    """(name, '') or (None, why it cannot be used). Built-in commands keep their words."""
+    name = normalize_name(raw)
+    if name is None:
+        return None, T.template_bad_name()
+    if name in ACTIONS or name in TAG_WORDS:
+        return None, T.template_reserved(name)
+    return name, ""
+
+
 # ───────── chat command execution ─────────
 
 Reply = str | tuple[str, InlineKeyboardMarkup]
@@ -120,6 +132,10 @@ async def _reset(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -
 
 async def _share(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> str:
     return await svc.share.send(chat_id)
+
+
+async def _templates(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> Reply:
+    return await S.templates(svc)
 
 
 _PAUSE_RE = re.compile(r"^(\d+(?:[.,]\d+)?)\s*(?:с|сек|s|sec)\s+(.+)$", re.S | re.I)
@@ -230,6 +246,7 @@ async def _coin(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) ->
 
 HANDLERS: dict[str, Handler] = {
     "note": _note, "tag": _tag, "untag": _untag, "card": _card, "info": _info, "reset": _reset, "share": _share,
+    "templates": _templates,
     "spam": _spam, "stop": _stop, "typing": _typing, "vanish": _vanish, "dice": _dice, "coin": _coin,
 }
 
@@ -244,13 +261,22 @@ async def handle_chat_command(message: Message, conn: ConnectionInfo, svc: Servi
         return False
     word, args = m.group(1).lower(), (m.group(2) or "").strip()
     chat_id = message.chat.id
+    template = None
     if word not in TAG_WORDS and word not in ACTIONS:
-        if not _WORD_RE.match(word):
-            return False  # '.5', '.ok)' etc.: ordinary text
-        await notify_owner(svc.bot, svc.config, T.unknown_cmd())
-        return True
+        template = await svc.templates.get(word)
+        if template is None:
+            if not _WORD_RE.match(word):
+                return False  # '.5', '.ok)' etc.: ordinary text
+            await notify_owner(svc.bot, svc.config, T.unknown_cmd())
+            return True
+        if args:
+            await notify_owner(svc.bot, svc.config, T.template_no_args(word))
+            return True
 
     deleting = await delete_command(message, conn, svc)
+    if template is not None:
+        await send_template(message, conn, svc, template, deleting)
+        return True
     if ACTIONS.get(word) == "share":  # the command may be the first thing seen in this chat
         await svc.archive.upsert_contact(message.chat, int(message.date.timestamp()))
 
@@ -277,6 +303,26 @@ async def handle_chat_command(message: Message, conn: ConnectionInfo, svc: Servi
         reply += T.command_left()
     await notify_owner(svc.bot, svc.config, reply, reply_markup=markup)
     return True
+
+
+async def send_template(message: Message, conn: ConnectionInfo, svc: Services, template: Template,
+                        deleting: asyncio.Task[bool] | None) -> None:
+    """«.название»: send the saved text (as a reply if the command was one). Silent unless something failed."""
+    problems = []
+    if not conn.can_reply:
+        problems.append(T.no_reply_right())
+    else:
+        reply = message.reply_to_message
+        try:
+            await svc.templates.send(conn, message.chat.id, template.text, reply.message_id if reply else None)
+            await svc.dnd.owner_wrote(message)  # the owner is answering this person
+        except Exception:
+            logger.exception("Template .%s failed", template.name)
+            problems.append(T.send_failed())
+    if deleting is None or not await deleting:
+        problems.append(T.command_left().strip())
+    if problems:
+        await notify_owner(svc.bot, svc.config, "\n".join(problems))
 
 
 async def delete_command(message: Message, conn: ConnectionInfo, svc: Services) -> asyncio.Task[bool] | None:

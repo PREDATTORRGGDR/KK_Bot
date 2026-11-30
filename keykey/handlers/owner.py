@@ -12,7 +12,7 @@ from keykey import texts as T
 from keykey.config import Config
 from keykey.container import Services
 from keykey.handlers import screens as S
-from keykey.handlers.inline_commands import add_note, reset_contact, set_tag
+from keykey.handlers.inline_commands import add_note, check_template_name, reset_contact, set_tag
 from keykey.handlers.menu import send_screen, send_unanswered
 from keykey.services.contacts import normalize_tag
 from keykey.services.export import FORMATS
@@ -27,7 +27,7 @@ BACK_TO_MENU = K.only_back("menu")
 
 BOT_COMMANDS = [
     ("menu", "главное меню"), ("help", "шпаргалка"), ("status", "подключение и права"),
-    ("dnd", "не беспокоить"), ("contact", "переслать контакт"),
+    ("dnd", "не беспокоить"), ("contact", "переслать контакт"), ("templates", "заготовки текстов"),
     ("mode", "режим автоответчика"), ("show_reply", "тексты автоответов"), ("set_reply", "текст автоответа"),
     ("set_cooldown", "период автоответа"), ("schedule", "расписание режимов"),
     ("unanswered", "неотвеченные чаты"), ("set_unanswered", "порог неотвеченных"),
@@ -103,6 +103,39 @@ def get_router(config: Config) -> Router:
             logger.exception("Share of %s failed", uid)
             hint = T.send_failed()
         await reply_owner(message, hint)
+
+    # ---------- «заготовки» ----------
+
+    @router.message(Command("templates"))
+    @safe_handler
+    async def cmd_templates(message: Message, svc: Services) -> None:
+        await send_screen(message, await S.templates(svc))
+
+    @router.message(Command("template"))
+    @safe_handler
+    async def cmd_template(message: Message, command: CommandObject, svc: Services) -> None:
+        parts = (command.args or "").split(maxsplit=1)  # the text keeps its line breaks
+        if not parts:
+            await send_screen(message, await S.templates(svc))
+            return
+        name, problem = check_template_name(parts[0])
+        if name is None:
+            await reply_owner(message, problem)
+            return
+        if len(parts) < 2:
+            item = await svc.templates.get(name)
+            if item is None:
+                await reply_owner(message, T.template_usage())
+            else:
+                await send_screen(message, await S.template(svc, item.id))
+            return
+        text = parts[1].strip()
+        if len(text) > T.TEMPLATE_TEXT_MAX:
+            await reply_owner(message, T.template_usage())
+        elif await svc.templates.save(name, text):
+            await reply_owner(message, T.template_saved(name))
+        else:
+            await reply_owner(message, T.template_limit())
 
     # ---------- modes / autoreply ----------
 

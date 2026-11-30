@@ -17,7 +17,7 @@ from keykey import texts as T
 from keykey.config import Config
 from keykey.container import Services
 from keykey.handlers import screens as S
-from keykey.handlers.inline_commands import add_note, reset_contact, set_tag
+from keykey.handlers.inline_commands import add_note, check_template_name, reset_contact, set_tag
 from keykey.keyboards import CB, SEP
 from keykey.prefs import parse_times, valid_tz
 from keykey.services.export import FORMATS
@@ -150,6 +150,57 @@ async def a_dnd_pass(cb, svc, v, state):
     uid = int(v[0])
     await set_tag(svc, uid, "pass", "pass" not in await svc.contacts.tags(uid))
     await edit(cb, *await S.dnd_exceptions(svc))
+    return T.toast_done()
+
+
+# «заготовки»
+
+@action("tpl")
+async def a_templates(cb, svc, v, state):
+    await state.clear()
+    await edit(cb, *await S.templates(svc))
+
+
+@action("tpl_v")
+async def a_template(cb, svc, v, state):
+    await state.clear()
+    await edit(cb, *await S.template(svc, int(v[0])))
+
+
+@action("tpl_add")
+async def a_template_add(cb, svc, v, state):
+    if await svc.templates.full():
+        return T.toast_template_limit()
+    await ask_input(cb, state, "tpl_name", T.template_ask_name(), ("tpl",))
+
+
+@action("tpl_e")
+async def a_template_edit(cb, svc, v, state):
+    item = await svc.templates.by_id(int(v[0]))
+    if item is None:
+        return T.toast_stale()
+    await ask_input(cb, state, f"tpl_text{SEP}{item.name}", T.template_ask_text(item.name), ("tpl_v", v[0]))
+
+
+@action("tpl_r")
+async def a_template_rename(cb, svc, v, state):
+    if await svc.templates.by_id(int(v[0])) is None:
+        return T.toast_stale()
+    await ask_input(cb, state, f"tpl_ren{SEP}{v[0]}", T.template_ask_name(), ("tpl_v", v[0]))
+
+
+@action("tpl_d")
+async def a_template_delete(cb, svc, v, state):
+    item = await svc.templates.by_id(int(v[0]))
+    if item is None:
+        return T.toast_stale()
+    await edit(cb, T.template_delete_confirm(item.name), K.template_delete(item.id))
+
+
+@action("tpl_dy")
+async def a_template_delete_yes(cb, svc, v, state):
+    await svc.templates.delete(int(v[0]))
+    await edit(cb, *await S.templates(svc))
     return T.toast_done()
 
 
@@ -511,6 +562,17 @@ async def a_save(cb, svc, v, state):
     if kind == "reply":
         await svc.modes.set_reply_text(arg, pending)
         await edit(cb, *await S.reply(svc))
+    elif kind == "tpl_text":
+        if not await svc.templates.save(arg, pending):
+            await edit(cb, *await S.templates(svc))
+            return T.toast_template_limit()
+        item = await svc.templates.get(arg)
+        await edit(cb, *await S.template(svc, item.id))
+    elif kind == "tpl_ren":
+        renamed = await svc.templates.rename(int(arg), pending)
+        await edit(cb, *await S.template(svc, int(arg)))
+        if not renamed:
+            return T.toast_stale()
     elif kind == "dnd":
         await svc.prefs.set_dnd_text(pending)
         await edit(cb, *await S.dnd(svc))
@@ -614,6 +676,32 @@ def get_router(config: Config) -> Router:
             await state.update_data(pending=raw)
             await edit_panel(svc, chat_id, panel, T.reply_preview(arg, raw), K.confirm(back_to))
             return
+        if kind in ("tpl_name", "tpl_ren"):
+            name, problem = check_template_name(raw)
+            other = await svc.templates.get(name) if name else None
+            if other is not None and (kind == "tpl_name" or other.id != int(arg)):
+                name, problem = None, T.template_exists(name)
+            if name is None:
+                await edit_panel(svc, chat_id, panel, T.template_ask_name(problem), K.cancel(back_to))
+                return
+            if kind == "tpl_name":  # step 2: the text
+                await state.update_data(field=f"tpl_text{SEP}{name}")
+                await edit_panel(svc, chat_id, panel, T.template_ask_text(name), K.cancel(back_to))
+                return
+            item = await svc.templates.by_id(int(arg))
+            if item is None:
+                await state.clear()
+                return
+            await state.update_data(pending=name)
+            await edit_panel(svc, chat_id, panel, T.template_rename_preview(item.name, name), K.confirm(back_to))
+            return
+        if kind == "tpl_text":
+            if not raw or len(raw) > T.TEMPLATE_TEXT_MAX:
+                await edit_panel(svc, chat_id, panel, T.template_ask_text(arg), K.cancel(back_to))
+                return
+            await state.update_data(pending=raw)
+            await edit_panel(svc, chat_id, panel, T.template_preview(arg, raw), K.confirm(back_to))
+            return
         if kind == "dnd":
             if not raw or len(raw) > T.DND_TEXT_MAX:
                 await edit_panel(svc, chat_id, panel, T.dnd_ask_text(), K.cancel(back_to))
@@ -649,8 +737,8 @@ def get_router(config: Config) -> Router:
             if handler is None or cb.message is None:
                 toast = T.toast_stale()
             else:
-                keeps_input = ("save", "c_search", "rp_m", "note", "set_in", "dnd_e", "ncard", "nmute", "nmore",
-                               "nless")
+                keeps_input = ("save", "c_search", "rp_m", "note", "set_in", "dnd_e", "tpl_add", "tpl_e", "tpl_r",
+                               "ncard", "nmute", "nmore", "nless")
                 if callback_data.a not in keeps_input and await state.get_state():
                     await state.clear()  # any navigation cancels pending input
                 toast = await handler(cb, svc, values, state)

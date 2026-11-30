@@ -153,6 +153,8 @@ BTN = {
     "reply_on": "Автоответ: вкл ✅", "reply_off": "Автоответ: выкл ❌",
     "dnd": "🔕 Не беспокоить", "dnd_on": "Не беспокоить: вкл ✅", "dnd_off": "Не беспокоить: выкл ❌",
     "dnd_pass": "🔓 Исключения", "pass": "🔓 Пропускать", "share": "📇 Переслать контакт",
+    "templates": "📝 Заготовки", "tpl_add": "➕ Новая заготовка", "tpl_rename": "🔤 Название",
+    "tpl_delete": "🗑 Удалить", "tpl_delete_yes": "🗑 Да, удалить",
     "search": "🔎 Поиск", "backups": "💾 Бэкапы",
     "mute": "🔇 Мут", "quiet": "🤫 Тихо", "vip": "⭐ Вип", "ignore": "🚫 Игнор",
     "note": "📝 Заметка", "reset": "🧹 Сбросить", "reset_yes": "🧹 Да, сбросить",
@@ -243,6 +245,8 @@ HELP_BLOCKS: dict[str, tuple[str, str, list[tuple[str, str]], str]] = {
         (".исчез 30", "подписью к фото или ответом на свой стикер, фото"),
         (".кубик", "бросить кубик"),
         (".монетка", "орёл или решка"),
+        (".привет", "отправить свою заготовку «привет» (меню → 📝 Заготовки)"),
+        (".заготовки", "прислать мне их список"),
     ], ""),
     "modes": ("💬", "Автоответ", [
         ("/mode sleep", "режим: work, sleep, busy, off"),
@@ -643,6 +647,76 @@ SHARE_HINTS = {
 def share_hint(kind: str) -> str:
     icon = "" if SHARE_HINTS[kind].startswith("⚠️") else "📇 "
     return icon + SHARE_HINTS[kind]
+
+
+# ───────────────────────── «заготовки» ─────────────────────────
+
+TEMPLATE_TEXT_MAX = 4000
+
+
+def templates_screen(items: Sequence[tuple[str, str]]) -> str:
+    lines = [head("📝", "Заготовки"), "",
+             "В чате с человеком напиши <code>.название</code>: бот уберёт команду и отправит текст.", ""]
+    lines += [f"<code>.{esc(name)}</code> {clip(' '.join(text.split()), 40)}" for name, text in items]
+    if not items:
+        lines.append("Пока пусто. Нажми «➕ Новая заготовка».")
+    return "\n".join(lines)
+
+
+def template_screen(name: str, text: str) -> str:
+    return f"{head('📝', f'.{name}')}\n{full_quote(text, TEMPLATE_TEXT_MAX)}"
+
+
+def template_ask_name(problem: str = "") -> str:
+    text = (f"{head('📝', 'Название заготовки')}\n\nПришли одно слово, например <code>привет</code>: "
+            "в чате будешь писать <code>.привет</code>.")
+    return f"{text}\n\n{problem}" if problem else text
+
+
+def template_ask_text(name: str) -> str:
+    return (f"{head('✏️', 'Текст заготовки')}\n\nПришли текст для <code>.{esc(name)}</code> "
+            f"(до {TEMPLATE_TEXT_MAX} символов).")
+
+
+def template_preview(name: str, text: str) -> str:
+    return f"{head('✏️', 'Проверь текст')}\n<code>.{esc(name)}</code>\n{full_quote(text, TEMPLATE_TEXT_MAX)}\nСохранить?"
+
+
+def template_rename_preview(old: str, new: str) -> str:
+    return (f"{head('🔤', 'Новое название')}\n\n<code>.{esc(old)}</code> → <code>.{esc(new)}</code>\n"
+            "Сохранить?")
+
+
+def template_delete_confirm(name: str) -> str:
+    return f"{head('🗑', 'Удалить заготовку')}\n\n<code>.{esc(name)}</code> будет удалена."
+
+
+def template_saved(name: str) -> str:
+    return ok(f"Сохранил. В чате напиши <code>.{esc(name)}</code>")
+
+
+def template_bad_name() -> str:
+    return err("Название: одно слово из букв, цифр, «_» или «-», до 32 символов.")
+
+
+def template_reserved(name: str) -> str:
+    return err(f"<code>.{esc(name)}</code> уже занято командой бота. Придумай другое.")
+
+
+def template_exists(name: str) -> str:
+    return err(f"Заготовка <code>.{esc(name)}</code> уже есть. Другое название или измени её.")
+
+
+def template_limit() -> str:
+    return err("Заготовок уже максимум. Удали ненужную.")
+
+
+def template_no_args(name: str) -> str:
+    return err(f"Заготовка отправляется одним словом: <code>.{esc(name)}</code>, без текста после него.")
+
+
+def template_usage() -> str:
+    return err("Формат: <code>/template привет Привет! Чем помочь?</code>")
 
 
 # ───────────────────────── «не беспокоить» ─────────────────────────
@@ -1169,6 +1243,10 @@ def toast_mute(on: bool) -> str:
 
 def toast_dnd(on: bool) -> str:
     return "Не беспокоить: вкл" if on else "Не беспокоить: выкл"
+
+
+def toast_template_limit() -> str:
+    return "Заготовок уже максимум"
 
 
 def toast_db_backup(on: bool) -> str:

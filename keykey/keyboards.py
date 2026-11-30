@@ -56,6 +56,7 @@ def menu(dnd_on: bool = False) -> InlineKeyboardMarkup:
     B = T.BTN
     return kb(
         [b(B["dnd_on"] if dnd_on else B["dnd"], "dnd")],
+        [b(B["templates"], "tpl")],
         [b(B["reply"], "modes"), b(B["contacts"], "contacts")],
         [b(B["unanswered"], "un"), b(B["stats"], "st", "today")],
         [b(B["settings"], "settings"), b(B["help"], "help")],
@@ -122,6 +123,22 @@ def dnd_exceptions(items: Sequence[tuple[int, str, bool]]) -> InlineKeyboardMark
     """items: (user id, label, passed)."""
     return kb(*[[b(f"{'🔓 ' if passed else ''}{label}"[:60], "dnd_p", uid)] for uid, label, passed in items],
               [back("dnd")])
+
+
+def templates(items: Sequence[tuple[int, str]]) -> InlineKeyboardMarkup:
+    buttons = [b(f".{name}"[:60], "tpl_v", tid) for tid, name in items]
+    return kb(*chunk(buttons, 2), [b(T.BTN["tpl_add"], "tpl_add")], [back("menu")])
+
+
+def template(template_id: int) -> InlineKeyboardMarkup:
+    B = T.BTN
+    return kb([b(B["edit_text"], "tpl_e", template_id)],
+              [b(B["tpl_rename"], "tpl_r", template_id), b(B["tpl_delete"], "tpl_d", template_id)],
+              [back("tpl")])
+
+
+def template_delete(template_id: int) -> InlineKeyboardMarkup:
+    return kb([b(T.BTN["tpl_delete_yes"], "tpl_dy", template_id), back("tpl_v", template_id)])
 
 
 def reply_full(mode: str) -> InlineKeyboardMarkup:

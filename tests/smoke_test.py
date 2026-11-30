@@ -586,6 +586,123 @@ async def dnd_and_share(svc, session, feed, press, om):
     ok(".контакт: real card with own phone, @username link, link by ID with honest warnings; button and /contact")
 
 
+async def templates_check(svc, session, feed, press, om):
+    """«Заготовки»: create, send with «.название», edit, rename, delete."""
+    db = svc.db
+    await db.execute("DELETE FROM contact_tags WHERE user_id = ?", (CLIENT,))
+
+    def to(uid, start):
+        return [c for c in session.of(SendMessage, start) if c.chat_id == uid]
+
+    async def says(mid, text, sender=OWNER, **kw):
+        n = len(session.calls)
+        await feed(business_message=bmsg(mid, sender, text, **kw))
+        return n
+
+    n = len(session.calls)
+    await feed(message=om("/template Привет Привет!\nЧем <помочь>?"))
+    assert "Сохранил" in to(OWNER, n)[-1].text and (await svc.templates.get("привет")).text == "Привет!\nЧем <помочь>?"
+
+    await svc.prefs.set_unanswered_hours(1)
+    await db.execute("DELETE FROM messages WHERE chat_id = ?", (CLIENT,))
+    await svc.prefs.set_autoreply_on(False)
+    await says(8000, "ау", CLIENT)
+    await db.execute("UPDATE messages SET date = date - 7200 WHERE message_id = 8000")
+    assert [w.chat_id for w in await svc.unanswered.list() if w.chat_id == CLIENT]
+    n = await says(8001, ".ПРИВЕТ")
+    assert isinstance(session.calls[n], DeleteBusinessMessages) and session.calls[n].message_ids == [8001]
+    sent = to(CLIENT, n)
+    assert [c.text for c in sent] == ["Привет!\nЧем <помочь>?"] and sent[0].business_connection_id == "bc1"
+    assert sent[0].parse_mode is None and sent[0].reply_parameters is None and not to(OWNER, n), session.calls[n:]
+    row = await db.fetchone("SELECT * FROM messages WHERE chat_id = ? AND text LIKE 'Привет!%'", (CLIENT,))
+    assert (row["is_outgoing"], row["via_bot"]) == (1, 0), dict(row)
+    # Telegram also reports the sent message back as an update from the bot
+    await says(row["message_id"], row["text"], sender_business_bot=User(id=1, is_bot=True, first_name="bot"))
+    assert await db.fetchval("SELECT via_bot FROM messages WHERE message_id = ?", (row["message_id"],)) == 0
+    assert not [w for w in await svc.unanswered.list() if w.chat_id == CLIENT], "template answers the chat"
+    ok("template: .название deletes the command, sends the saved text, counts as the owner's answer")
+
+    n = await says(8002, ".привет", reply_to_message=bmsg(8000, CLIENT, "ау"))
+    assert to(CLIENT, n)[0].reply_parameters.message_id == 8000
+    for mid, text, expected in ((8003, ".привет дружище", "одним словом"), (8004, ".нетакой", "Не понял")):
+        n = await says(mid, text)
+        assert not to(CLIENT, n) and not session.of(DeleteBusinessMessages, n) and expected in to(OWNER, n)[-1].text
+    n = await says(8005, ".заготовки")
+    assert ".привет" in to(OWNER, n)[-1].text and not to(CLIENT, n)
+    for bad, expected in (("мут", "занято"), ("contact", "занято"), ("а.б", "одно слово"), ("_x", "одно слово")):
+        n = len(session.calls)
+        await feed(message=om(f"/template {bad} текст"))
+        assert expected in to(OWNER, n)[-1].text, (bad, to(OWNER, n)[-1].text)
+    await svc.dnd.set_on(True)
+    await says(8006, ".привет")
+    n = await says(90100, "ответ", CLIENT)
+    assert not session.of(DeleteBusinessMessages, n) and not to(CLIENT, n), "template = the owner talks"
+    await svc.dnd.set_on(False)
+    session.rights = BusinessBotRights(can_delete_all_messages=True, can_delete_outgoing_messages=True)
+    owner = User(id=OWNER, is_bot=False, first_name="Owner")
+    await feed(business_connection=BusinessConnection(id="bc1", user=owner, user_chat_id=OWNER, date=NOW,
+                                                      is_enabled=True, rights=session.rights))
+    n = await says(8007, ".привет")
+    assert not to(CLIENT, n) and "Нет права отвечать" in to(OWNER, n)[-1].text
+    session.rights = FULL
+    await feed(business_connection=BusinessConnection(id="bc1", user=owner, user_chat_id=OWNER, date=NOW,
+                                                      is_enabled=True, rights=FULL))
+    ok("template: reply, extra text, unknown name, list, reserved and bad names, dnd, missing right")
+
+    shown = lambda: session.of(EditMessageText)[-1].text
+    await press("tpl_add")
+    await feed(message=om("кубик"))
+    assert "занято" in shown()
+    await feed(message=om("Привет"))
+    assert "уже есть" in shown()
+    await feed(message=om(".Цены"))
+    assert "Пришли текст" in shown()
+    await feed(message=om("100 грн <опт>"))
+    assert "Проверь текст" in shown() and "100 грн &lt;опт&gt;" in shown()
+    await press("save")
+    item = await svc.templates.get("цены")
+    assert item.text == "100 грн <опт>" and "100 грн &lt;опт&gt;" in shown()
+    await press("tpl_e", item.id)
+    await feed(message=om("200 грн"))
+    await press("save")
+    assert (await svc.templates.by_id(item.id)).text == "200 грн"
+    await press("tpl_r", item.id)
+    await feed(message=om("привет"))
+    assert "уже есть" in shown()
+    await feed(message=om("прайс"))
+    await press("save")
+    assert (await svc.templates.by_id(item.id)).name == "прайс" and await svc.templates.get("цены") is None
+    n = await says(8008, ".прайс")
+    assert [c.text for c in to(CLIENT, n)] == ["200 грн"]
+    calls = await press("tpl")
+    assert ".прайс" in str(calls) and ".привет" in str(calls)
+    await press("tpl_d", item.id)
+    assert await svc.templates.by_id(item.id), "asks before deleting"
+    await press("tpl_dy", item.id)
+    assert await svc.templates.get("прайс") is None
+    await press("tpl_e", item.id)  # stale button
+    n = await says(8009, ".прайс")
+    assert not to(CLIENT, n)
+    ok("template screens: create, edit, rename, delete with confirmation; taken names rejected")
+
+    for i in range(70):
+        await svc.templates.save(f"{'д' * 28}{i:02d}", "<&" * 2000)
+    assert len(await svc.templates.all()) == 60
+    text, markup = await S.templates(svc)
+    assert len(html.unescape(re.sub(r"<[^>]+>", "", text))) <= 4096
+    assert await svc.templates.save("привет", "новый"), "replacing is allowed when full"
+    n = len(session.calls)
+    await feed(message=om("/template ещё текст"))
+    assert "максимум" in to(OWNER, n)[-1].text
+    n = len(session.calls)
+    await press("tpl_add")
+    assert not session.of(EditMessageText, n)
+    long_one = next(t for t in await svc.templates.all() if t.name.startswith("д"))
+    view = (await S.template(svc, long_one.id))[0]
+    assert len(html.unescape(re.sub(r"<[^>]+>", "", view))) <= 4096
+    ok("template limits: 60 at most, list and a 4000-character template fit one message")
+
+
 async def migration_check():
     """4) v1 DB with data -> v2 without loss; spam/mute -> quiet."""
     path = work / "old.db"
@@ -601,7 +718,7 @@ async def migration_check():
     await old.close()
     new = Database(path)
     await new.connect()
-    assert await new.fetchval("SELECT MAX(version) FROM schema_version") == 4
+    assert await new.fetchval("SELECT MAX(version) FROM schema_version") == 5
     assert await new.fetchval("SELECT COUNT(*) FROM contact_history") == 2
     assert await new.fetchval("SELECT COUNT(*) FROM messages") == 5
     assert await new.fetchval("SELECT COUNT(*) FROM notes") == 1
@@ -613,9 +730,9 @@ async def migration_check():
     await new.close()
     again = Database(path)  # re-open: no double migration
     await again.connect()
-    assert await again.fetchval("SELECT COUNT(*) FROM schema_version") == 4
+    assert await again.fetchval("SELECT COUNT(*) FROM schema_version") == 5
     await again.close()
-    ok("4) migration v1->v4 on existing DB: 5 messages, notes kept; spam+mute -> quiet; name history seeded")
+    ok("4) migration v1->v5 on existing DB: 5 messages, notes kept; spam+mute -> quiet; name history seeded")
 
 
 async def main():
@@ -691,7 +808,7 @@ async def main():
     assert "твой личный менеджер" in texts_sent()[-1]
     await feed(message=om("/menu"))
     assert "Режим" in texts_sent()[-1] and "права ✅" in texts_sent()[-1]
-    assert len([x for row in session.of(SendMessage)[-1].reply_markup.inline_keyboard for x in row]) == 7
+    assert len([x for row in session.of(SendMessage)[-1].reply_markup.inline_keyboard for x in row]) == 8
     await feed(business_message=bmsg(1, CLIENT, "привет"))  # make a contact
     buttons = [("start",), ("connect",), ("menu",), ("help",), ("hb", "media"), ("hb", "contacts"), ("hb", "fun"),
                ("hb", "modes"), ("hb", "account"), ("modes",), ("mode", "sleep"), ("mode", "work"), ("sch",), ("sch_add",),
@@ -702,7 +819,8 @@ async def main():
                ("st", "today"), ("st", "week"), ("st", "month"), ("st", "all"), ("info", CLIENT), ("bkl",),
                ("bkt", CLIENT), ("bkt", CLIENT), ("ex",), ("ex_c", CLIENT), ("settings",), ("un_h", "+1"),
                ("un_h", "-1"), ("dbt",), ("dbt",), ("ntf",), ("ntf_t", "edited", 0), ("ntf_t", "edited", 0),
-               ("dnd",), ("dnd_t",), ("dnd_t",), ("dnd_x",), ("dnd_p", CLIENT), ("dnd_p", CLIENT)]
+               ("dnd",), ("dnd_t",), ("dnd_t",), ("dnd_x",), ("dnd_p", CLIENT), ("dnd_p", CLIENT),
+               ("tpl",), ("tpl_add",), ("tpl",)]
     for btn in buttons:
         calls = await press(*btn)
         edits = [c for c in calls if isinstance(c, EditMessageText)]
@@ -937,6 +1055,7 @@ async def main():
 
     await new_features(svc, session, feed, press, om)
     await dnd_and_share(svc, session, feed, press, om)
+    await templates_check(svc, session, feed, press, om)
 
     await svc.fun.stop()
     await svc.backup.drain()

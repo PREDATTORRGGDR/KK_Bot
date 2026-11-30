@@ -21,6 +21,7 @@ from keykey.services.modes import ModesService
 from keykey.services.notices import Notifier
 from keykey.services.share import ShareService
 from keykey.services.stats import StatsService
+from keykey.services.templates import TemplatesService
 from keykey.services.unanswered import UnansweredService
 
 
@@ -44,6 +45,7 @@ class Services:
     db_backup: DbBackupService
     dnd: DndService
     share: ShareService
+    templates: TemplatesService
 
     @classmethod
     def build(cls, config: Config, db: Database, bot: Bot) -> "Services":
@@ -61,6 +63,7 @@ class Services:
             autoreply=autoreply,
             dnd=DndService(db, bot, config, prefs, archive, autoreply),
             share=ShareService(db, bot, config),
+            templates=TemplatesService(db, bot, archive),
             contacts=contacts,
             fun=FunService(db, bot, archive, connections),
             unanswered=unanswered,

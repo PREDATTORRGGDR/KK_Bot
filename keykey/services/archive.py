@@ -36,8 +36,16 @@ class ArchiveService:
         self.prefs = prefs
         self.backup = backup
         self.notices = notices
+        self._owner_replies: set[tuple[int, int]] = set()  # sent by the bot, yet the owner's own answers
 
     # ---------- storing ----------
+
+    async def save_owner_reply(self, sent: Message, connection_id: str) -> None:
+        """A «заготовка»: the bot sends it, but statistics and «неотвеченные» count it as the owner's answer."""
+        key = (sent.chat.id, sent.message_id)
+        self._owner_replies.add(key)  # before any await: the same message also arrives as an update
+        await self.save(sent, connection_id, outgoing=True)
+        await self.db.execute("UPDATE messages SET via_bot = 0 WHERE chat_id = ? AND message_id = ?", key)
 
     async def upsert_contact(self, chat: Chat, ts: int, is_bot: bool = False) -> None:
         # A chat with a first_name carries the whole profile: a missing last name / username was removed.
@@ -81,7 +89,8 @@ class ArchiveService:
         sender = message.from_user
         is_out = outgoing if outgoing is not None else bool(sender and sender.id == self.config.owner_id)
         is_bot = bool(sender and sender.id == message.chat.id and sender.is_bot)
-        via = via_bot or bool(message.sender_business_bot)
+        via = ((via_bot or bool(message.sender_business_bot))
+               and (message.chat.id, message.message_id) not in self._owner_replies)
         await self.upsert_contact(message.chat, ts, is_bot)
         await self._update_profile(message)
 

@@ -211,6 +211,15 @@ MIGRATIONS: list[str] = [
         owner_talks     INTEGER NOT NULL DEFAULT 0
     );
     """,
+    # v5: the owner's saved texts.
+    """
+    CREATE TABLE templates (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        name       TEXT NOT NULL UNIQUE,
+        text       TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    """,
 ]
 
 
