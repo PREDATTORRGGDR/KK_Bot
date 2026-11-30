@@ -121,6 +121,38 @@ async def a_help_block(cb, svc, v, state):
     await edit(cb, *await S.help_block(svc, v[0]))
 
 
+# «не беспокоить»
+
+@action("dnd")
+async def a_dnd(cb, svc, v, state):
+    await edit(cb, *await S.dnd(svc))
+
+
+@action("dnd_t")
+async def a_dnd_toggle(cb, svc, v, state):
+    await svc.dnd.set_on(not svc.prefs.dnd_on)
+    await edit(cb, *await S.dnd(svc))
+    return T.toast_dnd(svc.prefs.dnd_on)
+
+
+@action("dnd_e")
+async def a_dnd_edit(cb, svc, v, state):
+    await ask_input(cb, state, "dnd", T.dnd_ask_text(), ("dnd",))
+
+
+@action("dnd_x")
+async def a_dnd_exceptions(cb, svc, v, state):
+    await edit(cb, *await S.dnd_exceptions(svc))
+
+
+@action("dnd_p")
+async def a_dnd_pass(cb, svc, v, state):
+    uid = int(v[0])
+    await set_tag(svc, uid, "pass", "pass" not in await svc.contacts.tags(uid))
+    await edit(cb, *await S.dnd_exceptions(svc))
+    return T.toast_done()
+
+
 # modes + schedule
 
 @action("modes")
@@ -254,6 +286,18 @@ async def a_tag(cb, svc, v, state):
     ok, _text = await set_tag(svc, uid, tag, on)
     await edit(cb, *await S.card(svc, uid))
     return T.toast_done() if ok else T.toast_need_rights()
+
+
+@action("shr")
+async def a_share(cb, svc, v, state):
+    await cb.answer()
+    try:
+        hint = await svc.share.send(int(v[0]))
+    except Exception:
+        logger.exception("Share of %s failed", v[0])
+        hint = T.send_failed()
+    await notify_owner(svc.bot, svc.config, hint)
+    return ""
 
 
 @action("note")
@@ -467,6 +511,9 @@ async def a_save(cb, svc, v, state):
     if kind == "reply":
         await svc.modes.set_reply_text(arg, pending)
         await edit(cb, *await S.reply(svc))
+    elif kind == "dnd":
+        await svc.prefs.set_dnd_text(pending)
+        await edit(cb, *await S.dnd(svc))
     elif kind == "note":
         await add_note(svc, int(arg), pending)
         await edit(cb, *await S.card(svc, int(arg)))
@@ -567,6 +614,13 @@ def get_router(config: Config) -> Router:
             await state.update_data(pending=raw)
             await edit_panel(svc, chat_id, panel, T.reply_preview(arg, raw), K.confirm(back_to))
             return
+        if kind == "dnd":
+            if not raw or len(raw) > T.DND_TEXT_MAX:
+                await edit_panel(svc, chat_id, panel, T.dnd_ask_text(), K.cancel(back_to))
+                return
+            await state.update_data(pending=raw)
+            await edit_panel(svc, chat_id, panel, T.dnd_preview(raw), K.confirm(back_to))
+            return
         if kind == "note":
             name = (await svc.contacts.get(int(arg))).name
             if not raw:
@@ -595,7 +649,8 @@ def get_router(config: Config) -> Router:
             if handler is None or cb.message is None:
                 toast = T.toast_stale()
             else:
-                keeps_input = ("save", "c_search", "rp_m", "note", "set_in", "ncard", "nmute", "nmore", "nless")
+                keeps_input = ("save", "c_search", "rp_m", "note", "set_in", "dnd_e", "ncard", "nmute", "nmore",
+                               "nless")
                 if callback_data.a not in keeps_input and await state.get_state():
                     await state.clear()  # any navigation cancels pending input
                 toast = await handler(cb, svc, values, state)

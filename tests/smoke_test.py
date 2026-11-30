@@ -25,15 +25,17 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.methods import (AnswerCallbackQuery, DeleteBusinessMessages, DeleteMessage, EditMessageCaption,
                              EditMessageReplyMarkup, EditMessageText, GetFile, SendChatAction, SendDice, SendDocument,
                              SendMessage, SendPhoto, SendSticker, SendVideo, SendVideoNote, SendVoice, SetMyCommands,
-                             GetBusinessConnection)
-from aiogram.types import (BusinessBotRights, BusinessConnection, BusinessMessagesDeleted, CallbackQuery, Chat, Contact,
-                           Dice, File, FSInputFile, Message, PhotoSize, Sticker, Update, User, Video, VideoNote, Voice)
+                             GetBusinessConnection, GetChat, SendContact)
+from aiogram.types import (BusinessBotRights, BusinessConnection, BusinessMessagesDeleted, CallbackQuery, Chat,
+                           ChatFullInfo, Contact, Dice, File, FSInputFile, Message, MessageEntity, PhotoSize, Sticker,
+                           Update, User, Video, VideoNote, Voice)
 from PIL import Image
 
 from keykey import db as dbmod
 from keykey.config import get_config
 from keykey.container import Services
 from keykey.db import Database
+from keykey.handlers import screens as S
 from keykey.keyboards import CB
 from keykey.services.db_backup import split_file
 from keykey.main import build_dispatcher, db_backup_job, digest_job
@@ -67,6 +69,8 @@ class FakeSession(BaseSession):
         super().__init__()
         self.calls = []
         self.rights = FULL
+        self.chat_info = None  # what getChat returns; None = «chat not found»
+        self.link_by_id = False  # does Telegram keep a tg://user link in a sent message
         self.documents = []  # bytes of uploaded documents (temp files are removed after sending)
 
     async def close(self):
@@ -83,7 +87,17 @@ class FakeSession(BaseSession):
             raise TelegramBadRequest(method=method, message="Bad Request: file is temporarily unavailable")
         if isinstance(method, SendDocument) and isinstance(method.document, FSInputFile):
             self.documents.append(Path(method.document.path).read_bytes())
-        if isinstance(method, (SendMessage, EditMessageText, *MEDIA_SENDS)):
+        if isinstance(method, GetChat):
+            if self.chat_info is None:
+                raise TelegramBadRequest(method=method, message="Bad Request: chat not found")
+            return ChatFullInfo.model_construct(id=method.chat_id, type="private", **self.chat_info)
+        if isinstance(method, SendMessage) and self.link_by_id and "tg://user?id=" in method.text:
+            target = int(method.text.split("tg://user?id=")[1].split('"')[0])
+            mention = MessageEntity(type="text_mention", offset=0, length=1,
+                                    user=User(id=target, is_bot=False, first_name="x"))
+            return Message(message_id=10000 + len(self.calls), date=NOW, chat=chat, from_user=owner, text="x",
+                           entities=[mention])
+        if isinstance(method, (SendMessage, EditMessageText, SendContact, *MEDIA_SENDS)):
             return Message(message_id=10000 + len(self.calls), date=NOW, chat=chat, from_user=owner,
                            text=getattr(method, "text", None) or "x")
         if isinstance(method, (EditMessageCaption, EditMessageReplyMarkup)):
@@ -400,6 +414,178 @@ async def new_features(svc, session, feed, press, om):
     ok("database copy: daily job, button and /db_backup send a restorable .db; big file splits and rejoins")
 
 
+async def dnd_and_share(svc, session, feed, press, om):
+    """«Не беспокоить», its exceptions and «.контакт»."""
+    db = svc.db
+    owner = User(id=OWNER, is_bot=False, first_name="Owner")
+
+    async def connect(rights):
+        session.rights = rights
+        await feed(business_connection=BusinessConnection(id="bc1", user=owner, user_chat_id=OWNER, date=NOW,
+                                                          is_enabled=True, rights=rights))
+
+    def sent_to(uid, start):
+        return [c for c in session.of(SendMessage, start) if c.chat_id == uid]
+
+    def deleted_ids(start):
+        return [i for d in session.of(DeleteBusinessMessages, start) for i in d.message_ids]
+
+    async def says(mid, sender=CLIENT, text="эй", **kw):
+        n = len(session.calls)
+        await feed(business_message=bmsg(mid, sender, text, **kw))
+        return n
+
+    await connect(FULL)
+    await svc.contacts.reset(CLIENT)
+    await db.execute("DELETE FROM blacklist")
+    await db.execute("DELETE FROM autoreply_log")
+    await svc.prefs.set_autoreply_on(True)
+    await db.execute("UPDATE mode_schedule SET mode = 'busy'")
+    await svc.modes.set_mode("busy")
+    await svc.modes.set_reply_text("busy", "обычный автоответ")
+    await svc.modes.set_reply_enabled("busy", True)
+
+    # ----- the mode itself -----
+    assert not svc.prefs.dnd_on
+    n = len(session.calls)
+    await feed(message=om("/dnd on"))
+    assert svc.prefs.dnd_on and "Не беспокоить: вкл" in session.of(SendMessage, n)[-1].text
+    n = await says(6000)
+    warned = sent_to(CLIENT, n)
+    assert [c.text for c in warned] == [svc.prefs.dnd_text] and warned[0].business_connection_id == "bc1", warned
+    assert not deleted_ids(n), "the first message stays"
+    n = await says(6001)  # sent before the warning arrived (lower id)
+    assert not deleted_ids(n) and not sent_to(CLIENT, n)
+    n = await says(90001, text="ну ответь")
+    assert deleted_ids(n) == [90001] and not sent_to(CLIENT, n) and not sent_to(OWNER, n), session.calls[n:]
+    row = await db.fetchone("SELECT text, deleted_by_bot FROM messages WHERE message_id = 90001")
+    assert (row["text"], row["deleted_by_bot"]) == ("ну ответь", 1)
+    n = len(session.calls)
+    await feed(message=om("/dnd on"))  # already on: nobody is warned twice
+    n = await says(90002)
+    assert deleted_ids(n) == [90002] and not sent_to(CLIENT, n)
+    ok("dnd: one text per person instead of the autoreply; later messages deleted, copies archived")
+
+    # the bot's own sends and Telegram's automatic messages are not the owner talking
+    await says(90003, OWNER, "копия спама", sender_business_bot=User(id=1, is_bot=True, first_name="bot"))
+    await says(90004, OWNER, "приветствие", is_from_offline=True)
+    await says(90005, OWNER, ".кубик")
+    n = await says(90006)
+    assert deleted_ids(n) == [90006]
+    await says(90007, OWNER, "ладно, слушаю")
+    n = await says(90008)
+    assert not deleted_ids(n) and not sent_to(CLIENT, n), session.calls[n:]
+    ok("dnd: after the owner writes to the person nothing more is deleted; commands and bot copies do not count")
+
+    await press("dnd_t")
+    await press("dnd_t")
+    assert svc.prefs.dnd_on and await db.fetchval("SELECT COUNT(*) FROM dnd_chats") == 0
+    n = await says(6100, text=None, photo=photo("D1", "d1"), media_group_id="dg")
+    assert len(sent_to(CLIENT, n)) == 1
+    n = await says(90010, text=None, photo=photo("D2", "d2"), media_group_id="dg")
+    assert not deleted_ids(n), "rest of the first album stays"
+    n = await says(90011)
+    assert deleted_ids(n) == [90011]
+    await db.execute("DELETE FROM dnd_chats")
+    n = len(session.calls)
+    await asyncio.gather(*(feed(business_message=bmsg(i, CLIENT, "x")) for i in (6200, 6201, 6202)))
+    assert len(sent_to(CLIENT, n)) == 1 and not deleted_ids(n), session.calls[n:]
+    ok("dnd: new session warns again; album and a burst get one text")
+
+    # ----- exceptions -----
+    await db.execute("DELETE FROM autoreply_log")
+    await says(6300, OWNER, ".пропускать")
+    assert "pass" in await svc.contacts.tags(CLIENT)
+    n = await says(90020)
+    assert not deleted_ids(n) and [c.text for c in sent_to(CLIENT, n)] == ["обычный автоответ"], session.calls[n:]
+    await says(6301, OWNER, ".непропускать")
+    n = await says(90021)
+    assert deleted_ids(n) == [90021], "warned earlier in this session: deleting resumes"
+    await svc.contacts.add_tag(CLIENT, "vip")
+    n = await says(90022)
+    assert not deleted_ids(n)
+    await svc.contacts.remove_tag(CLIENT, "vip")
+    for mid, tag in ((90024, "quiet"), (90026, "ignore")):  # not exceptions: one text, then deletion
+        await svc.contacts.add_tag(CLIENT, tag)
+        await db.execute("DELETE FROM dnd_chats")
+        n = await says(mid)
+        assert [c.text for c in sent_to(CLIENT, n)] == [svc.prefs.dnd_text] and not deleted_ids(n), tag
+        n = await says(mid + 1)
+        assert deleted_ids(n) == [mid + 1] and not sent_to(CLIENT, n), tag
+        await svc.contacts.remove_tag(CLIENT, tag)
+    await db.execute("INSERT INTO blacklist (user_id, created_at) VALUES (?, 0)", (CLIENT,))
+    n = await says(90023)
+    assert not deleted_ids(n)
+    await db.execute("DELETE FROM blacklist")
+    calls = await press("dnd_p", CLIENT)
+    assert "pass" in await svc.contacts.tags(CLIENT) and "🔓" in str(calls)
+    calls = await press("dnd")
+    assert "Пропускаю:" in [c for c in calls if isinstance(c, EditMessageText)][-1].text
+    await press("dnd_p", CLIENT)
+    n = len(session.calls)
+    await feed(message=om("/unpass 2000"))
+    await feed(message=om("/pass 2000"))
+    assert "pass" in await svc.contacts.tags(CLIENT)
+    await svc.contacts.remove_tag(CLIENT, "pass")
+    ok("dnd exceptions: .пропускать / button / /pass; vip and blacklist pass too; тихо and игнор do not")
+
+    # ----- rights, text, off -----
+    await connect(BusinessBotRights(can_reply=True, can_delete_outgoing_messages=True))
+    n = len(session.calls)
+    for mid in (90030, 90031):
+        await feed(business_message=bmsg(mid, CLIENT, "x"))
+    assert not deleted_ids(n) and len([c for c in sent_to(OWNER, n) if "не смог удалить" in c.text]) == 1
+    assert "удалять не смогу" in (await S.dnd(svc))[0]
+    await connect(FULL)
+    await press("dnd_e")
+    await feed(message=om("я" * 1001))
+    assert "Пришли новый текст" in session.of(EditMessageText)[-1].text
+    await feed(message=om("Не пиши <сейчас>"))
+    await press("save")
+    assert svc.prefs.dnd_text == "Не пиши <сейчас>"
+    assert "Не пиши &lt;сейчас&gt;" in session.of(EditMessageText)[-1].text
+    await db.execute("DELETE FROM dnd_chats")
+    n = await says(6400)
+    assert [c.text for c in sent_to(CLIENT, n)] == ["Не пиши <сейчас>"]
+    await feed(message=om("/dnd off"))
+    n = await says(90040)
+    assert not deleted_ids(n) and not svc.prefs.dnd_on
+    assert await db.fetchval("SELECT COUNT(*) FROM dnd_chats") == 0
+    ok("dnd: missing delete right reported once; own text saved and sent; off stops deleting")
+
+    # ----- .контакт -----
+    async def share(uid, mid, **info):
+        chat_ = Chat(id=uid, type="private", **info)
+        n = len(session.calls)
+        await feed(business_message=Message(message_id=mid, date=NOW, chat=chat_, from_user=owner, text=".контакт",
+                                            business_connection_id="bc1"))
+        assert isinstance(session.calls[n], DeleteBusinessMessages), "command deleted first"
+        assert not sent_to(uid, n) and not [c for c in session.of(SendContact, n) if c.chat_id != OWNER]
+        return sent_to(OWNER, n), session.of(SendContact, n)
+
+    messages, cards = await share(CLIENT, 7000, first_name="Саша")  # the phone he sent in the .инфо test
+    assert len(cards) == 1 and cards[0].phone_number == "+380001" and "номером" in messages[-1].text
+    messages, cards = await share(3000, 7001, first_name="Нина", username="nina")
+    assert not cards and 'href="https://t.me/nina"' in messages[0].text and "@username" in messages[-1].text
+    messages, _ = await share(3001, 7002, first_name="Без <ника>")
+    assert 'href="tg://user?id=3001"' in messages[0].text and "Без &lt;ника&gt;" in messages[0].text
+    assert "не дал сделать имя ссылкой" in messages[-1].text
+    session.link_by_id = True
+    messages, _ = await share(3001, 7003, first_name="Без ника")
+    assert "по ID" in messages[-1].text
+    session.chat_info = {"first_name": "Свежее имя", "has_private_forwards": True}
+    messages, _ = await share(3001, 7004, first_name="Без ника")
+    assert "Свежее имя" in messages[0].text and "закрыт переход" in messages[-1].text
+    session.chat_info, session.link_by_id = None, False
+    n = len(session.calls)
+    await press("shr", CLIENT)
+    assert session.of(SendContact, n) and session.of(AnswerCallbackQuery, n)
+    n = len(session.calls)
+    await feed(message=om("/contact @nina"))
+    assert "t.me/nina" in session.of(SendMessage, n)[0].text
+    ok(".контакт: real card with own phone, @username link, link by ID with honest warnings; button and /contact")
+
+
 async def migration_check():
     """4) v1 DB with data -> v2 without loss; spam/mute -> quiet."""
     path = work / "old.db"
@@ -415,7 +601,7 @@ async def migration_check():
     await old.close()
     new = Database(path)
     await new.connect()
-    assert await new.fetchval("SELECT MAX(version) FROM schema_version") == 3
+    assert await new.fetchval("SELECT MAX(version) FROM schema_version") == 4
     assert await new.fetchval("SELECT COUNT(*) FROM contact_history") == 2
     assert await new.fetchval("SELECT COUNT(*) FROM messages") == 5
     assert await new.fetchval("SELECT COUNT(*) FROM notes") == 1
@@ -427,9 +613,9 @@ async def migration_check():
     await new.close()
     again = Database(path)  # re-open: no double migration
     await again.connect()
-    assert await again.fetchval("SELECT COUNT(*) FROM schema_version") == 3
+    assert await again.fetchval("SELECT COUNT(*) FROM schema_version") == 4
     await again.close()
-    ok("4) migration v1->v3 on existing DB: 5 messages, notes kept; spam+mute -> quiet; name history seeded")
+    ok("4) migration v1->v4 on existing DB: 5 messages, notes kept; spam+mute -> quiet; name history seeded")
 
 
 async def main():
@@ -505,7 +691,7 @@ async def main():
     assert "твой личный менеджер" in texts_sent()[-1]
     await feed(message=om("/menu"))
     assert "Режим" in texts_sent()[-1] and "права ✅" in texts_sent()[-1]
-    assert len([x for row in session.of(SendMessage)[-1].reply_markup.inline_keyboard for x in row]) == 6
+    assert len([x for row in session.of(SendMessage)[-1].reply_markup.inline_keyboard for x in row]) == 7
     await feed(business_message=bmsg(1, CLIENT, "привет"))  # make a contact
     buttons = [("start",), ("connect",), ("menu",), ("help",), ("hb", "media"), ("hb", "contacts"), ("hb", "fun"),
                ("hb", "modes"), ("hb", "account"), ("modes",), ("mode", "sleep"), ("mode", "work"), ("sch",), ("sch_add",),
@@ -515,7 +701,8 @@ async def main():
                ("tg", CLIENT, "vip"), ("tg", CLIENT, "vip"), ("rs", CLIENT), ("rs_y", CLIENT), ("un",),
                ("st", "today"), ("st", "week"), ("st", "month"), ("st", "all"), ("info", CLIENT), ("bkl",),
                ("bkt", CLIENT), ("bkt", CLIENT), ("ex",), ("ex_c", CLIENT), ("settings",), ("un_h", "+1"),
-               ("un_h", "-1"), ("dbt",), ("dbt",), ("ntf",), ("ntf_t", "edited", 0), ("ntf_t", "edited", 0)]
+               ("un_h", "-1"), ("dbt",), ("dbt",), ("ntf",), ("ntf_t", "edited", 0), ("ntf_t", "edited", 0),
+               ("dnd",), ("dnd_t",), ("dnd_t",), ("dnd_x",), ("dnd_p", CLIENT), ("dnd_p", CLIENT)]
     for btn in buttons:
         calls = await press(*btn)
         edits = [c for c in calls if isinstance(c, EditMessageText)]
@@ -749,6 +936,7 @@ async def main():
     await svc.prefs.set_cache_days(30)
 
     await new_features(svc, session, feed, press, om)
+    await dnd_and_share(svc, session, feed, press, om)
 
     await svc.fun.stop()
     await svc.backup.drain()

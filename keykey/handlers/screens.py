@@ -31,8 +31,24 @@ async def menu(svc: Services) -> Screen:
     mode, source = await svc.modes.effective_mode()
     conn = await svc.connections.active()
     text = T.menu_card(mode, source == "schedule", svc.prefs.autoreply_on, await svc.unanswered.count(),
-                       conn.rights() if conn else None)
-    return text, K.menu()
+                       conn.rights() if conn else None, svc.prefs.dnd_on)
+    return text, K.menu(svc.prefs.dnd_on)
+
+
+async def dnd(svc: Services) -> Screen:
+    conn = await svc.connections.active()
+    passed = [c.name for c in await svc.contacts.tagged("pass")]
+    text = T.dnd_screen(svc.prefs.dnd_on, svc.prefs.dnd_text, passed, conn.rights() if conn else None)
+    return text, K.dnd(svc.prefs.dnd_on)
+
+
+async def dnd_exceptions(svc: Services) -> Screen:
+    """Everyone already let through, then the recent contacts."""
+    passed = await svc.contacts.tagged("pass")
+    seen = {c.user_id for c in passed}
+    recent = [c for c in await svc.contacts.recent(10) if c.user_id not in seen]
+    items = [(c.user_id, svc.contacts.display(c), c.user_id in seen) for c in (passed + recent)[:30]]
+    return T.dnd_exceptions(), K.dnd_exceptions(items)
 
 
 async def help_main(svc: Services) -> Screen:

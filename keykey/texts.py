@@ -151,6 +151,8 @@ BTN = {
     "sched_add": "➕ Добавить окно", "sched_on": "Расписание: вкл ✅", "sched_off": "Расписание: выкл ❌",
     "edit_text": "✏️ Изменить текст", "cd_minus": "−1 ч", "cd_plus": "+1 ч", "cd_24": "24 ч",
     "reply_on": "Автоответ: вкл ✅", "reply_off": "Автоответ: выкл ❌",
+    "dnd": "🔕 Не беспокоить", "dnd_on": "Не беспокоить: вкл ✅", "dnd_off": "Не беспокоить: выкл ❌",
+    "dnd_pass": "🔓 Исключения", "pass": "🔓 Пропускать", "share": "📇 Переслать контакт",
     "search": "🔎 Поиск", "backups": "💾 Бэкапы",
     "mute": "🔇 Мут", "quiet": "🤫 Тихо", "vip": "⭐ Вип", "ignore": "🚫 Игнор",
     "note": "📝 Заметка", "reset": "🧹 Сбросить", "reset_yes": "🧹 Да, сбросить",
@@ -194,7 +196,7 @@ def connect_howto() -> str:
 
 
 def menu_card(mode: str, by_schedule: bool, autoreply_on: bool, unanswered: int,
-              rights: Mapping[str, bool] | None) -> str:
+              rights: Mapping[str, bool] | None, dnd_on: bool = False) -> str:
     sched = " · по расписанию" if by_schedule else ""
     if rights is None:
         biz = "⚠️ Бизнес <b>не подключён</b>"
@@ -206,6 +208,7 @@ def menu_card(mode: str, by_schedule: bool, autoreply_on: bool, unanswered: int,
         f"{head('📋', 'Меню')}\n\n"
         f"Режим: <b>{mode_label(mode)}</b>{sched}\n"
         f"Автоответ: {on_off(autoreply_on)}\n"
+        f"🔕 Не беспокоить: {on_off(dnd_on)}\n"
         f"📥 Ждут ответа: <b>{unanswered}</b>\n\n"
         f"{biz}"
     )
@@ -228,6 +231,8 @@ HELP_BLOCKS: dict[str, tuple[str, str, list[tuple[str, str]], str]] = {
         (".тег клиент", "свой тег (.снять клиент)"),
         (".карточка", "карточка контакта"),
         (".сброс", "убрать теги, мут и заметки"),
+        (".пропускать", "«не беспокоить» на человека не действует (.непропускать)"),
+        (".контакт", "прислать мне его контакт, чтобы переслать другому"),
     ], ""),
     "fun": ("🎮", "Фишки", [
         (".спам 5 привет", "N копий текста"),
@@ -244,7 +249,8 @@ HELP_BLOCKS: dict[str, tuple[str, str, list[tuple[str, str]], str]] = {
         ("/set_reply sleep Сплю", "текст автоответа"),
         ("/set_cooldown 24", "один ответ человеку за N часов"),
         ("/schedule add sleep 00:00-08:00", "режим по расписанию"),
-    ], ""),
+        ("/dnd on", "не беспокоить (/dnd off)"),
+    ], "🔕 Не беспокоить: человек получает твой текст один раз, всё следующее от него удаляется."),
     "account": ("📊", "Учёт", [
         ("/unanswered", "чаты без ответа"),
         ("/stats week", "статистика: today, week, month, all"),
@@ -415,6 +421,8 @@ TAG_TEXTS: dict[str, tuple[str, str]] = {
     "quiet":  ("Тихо · {name}. Без автоответа и пушей", "Громко · {name}. Пуши и автоответ вернулись"),
     "vip":    ("Вип · {name}. Пуш на каждое сообщение", "Вип снят · {name}"),
     "ignore": ("Игнор · {name}. Без автоответа", "Игнор снят · {name}"),
+    "pass":   ("Пропускаю · {name}. «Не беспокоить» на этого человека не действует",
+               "Больше не пропускаю · {name}"),
 }
 
 
@@ -605,6 +613,94 @@ def info(contact: Mapping, counts: Mapping[str, int], hours: Sequence[int],
 
 def contact_unknown() -> str:
     return err("Не нашёл контакт. Нужен user_id или @username из архива.")
+
+
+# ───────────────────────── share a contact ─────────────────────────
+
+NO_NAME = "Без имени"
+
+
+def share_card(user_id: int, first: str | None, last: str | None, username: str | None) -> str:
+    """The message the owner forwards: nothing but the way to reach the person."""
+    target = f"https://t.me/{username}" if username else f"tg://user?id={user_id}"
+    text = f'👤 <a href="{esc(target)}">{plain_name(first, last)}</a>'
+    return f"{text}\nhttps://t.me/{esc(username)}" if username else text
+
+
+SHARE_HINTS = {
+    "phone": "Это карточка контакта с номером, который человек сам прислал в чат. Перешли её.",
+    "username": "Перешли сообщение выше: по @username напишет любой.",
+    "link": ("Перешли сообщение выше: написать можно, нажав на имя.\n"
+             "Это ссылка по ID, Telegram не гарантирует, что она откроется у другого человека."),
+    "closed": ("⚠️ У человека закрыт переход по ссылке (приватность пересылки): у другого имя, "
+               "скорее всего, не нажмётся. Обойти это бот не может.\n"
+               "Попроси прислать тебе свой контакт или добавь обоих в общую группу."),
+    "nolink": ("⚠️ Telegram не дал сделать имя ссылкой: пересылать это бесполезно. Бот это обойти не может.\n"
+               "Попроси прислать тебе свой контакт или добавь обоих в общую группу."),
+}
+
+
+def share_hint(kind: str) -> str:
+    icon = "" if SHARE_HINTS[kind].startswith("⚠️") else "📇 "
+    return icon + SHARE_HINTS[kind]
+
+
+# ───────────────────────── «не беспокоить» ─────────────────────────
+
+def dnd_screen(on: bool, text: str, passed: Sequence[str], rights: Mapping[str, bool] | None) -> str:
+    lines = [
+        head("🔕", "Не беспокоить"), "",
+        f"Сейчас: {on_off(on)}",
+        "Человек получает текст ниже один раз, всё следующее от него удаляется (копии остаются в архиве). "
+        "Если сам напишешь ему, до выключения режима его сообщения не удаляются.",
+    ]
+    if passed:
+        lines.append(f"🔓 Пропускаю: {', '.join(passed[:10])}" + (" и другие" if len(passed) > 10 else ""))
+    lines.append("Также не действует на .вип и чёрный список.")
+    if rights is None:
+        lines.append("\n⚠️ Бизнес не подключён: режим не работает.")
+    elif not rights["reply"]:
+        lines.append("\n⚠️ Нет права отвечать: режим не работает.")
+    elif not rights["delete_all"]:
+        lines.append("\n⚠️ Нет права удалять любые сообщения: текст отправлю, но удалять не смогу.")
+    lines += ["", full_quote(text)]
+    return "\n".join(lines)
+
+
+def dnd_exceptions() -> str:
+    return (f"{head('🔓', 'Исключения')}\n\nНажми на человека, чтобы разрешить или запретить ему писать, "
+            "пока включено «не беспокоить».\nДругие люди: команда .пропускать в чате или карточка контакта.")
+
+
+def dnd_ask_text() -> str:
+    return f"{head('✏️', 'Текст «не беспокоить»')}\n\nПришли новый текст (до {DND_TEXT_MAX} символов)."
+
+
+def dnd_preview(text: str) -> str:
+    return f"{head('✏️', 'Проверь текст')}\n\n{full_quote(text)}\nСохранить?"
+
+
+DND_TEXT_MAX = 1000
+
+
+def dnd_set(on: bool, rights: Mapping[str, bool] | None) -> str:
+    if not on:
+        return ok("Не беспокоить: выкл. Сообщения больше не удаляются.")
+    text = ok("Не беспокоить: вкл")
+    if rights is None or not rights["reply"]:
+        return f"{text}\n⚠️ Нет права отвечать: пока режим не работает."
+    if not rights["delete_all"]:
+        return f"{text}\n⚠️ Нет права удалять любые сообщения: текст отправлю, но удалять не смогу."
+    return text
+
+
+def dnd_bad() -> str:
+    return err("Формат: <code>/dnd on</code>, <code>/dnd off</code> или просто <code>/dnd</code>")
+
+
+def dnd_delete_failed(who: str) -> str:
+    return warn(f"«Не беспокоить»: не смог удалить сообщение · {who}. "
+                "Проверь право «удалять любые сообщения».")
 
 
 # ───────────────────────── modes / autoreply (commands + screens) ─────────────────────────
@@ -1069,6 +1165,10 @@ def toast_expired() -> str:
 
 def toast_mute(on: bool) -> str:
     return "🔇 Мут включён" if on else "Мут снят"
+
+
+def toast_dnd(on: bool) -> str:
+    return "Не беспокоить: вкл" if on else "Не беспокоить: выкл"
 
 
 def toast_db_backup(on: bool) -> str:

@@ -52,8 +52,8 @@ def get_router(config: Config) -> Router:
             try:
                 if is_rescue_dot(message):
                     await handle_rescue(message, conn, svc)
-                else:
-                    await handle_chat_command(message, conn, svc)
+                elif not await handle_chat_command(message, conn, svc):
+                    await svc.dnd.owner_wrote(message)  # «...ладно» and the like: ordinary text
             finally:
                 await _save(svc, message, conn.id)
             return
@@ -62,6 +62,7 @@ def get_router(config: Config) -> Router:
             await vanish_media(message, conn, svc)  # before saving: album parts are handled concurrently
         await _save(svc, message, conn.id)  # cache before anything else (mute purge relies on it)
         if is_owner:
+            await svc.dnd.owner_wrote(message)
             await auto_rescue(message, conn, svc)
             return
 
@@ -82,7 +83,8 @@ def get_router(config: Config) -> Router:
             await svc.notices.send(message.chat.id, T.vip(who, text),
                                    T.vip(who, text, T.Details(message.chat.id, sent_at, "", [])))
 
-        await svc.autoreply.maybe_reply(message, conn)
+        if not await svc.dnd.handle(message, conn, tags):
+            await svc.autoreply.maybe_reply(message, conn)
 
     @router.edited_business_message()
     @safe_handler

@@ -9,6 +9,7 @@ from keykey.db import Database
 
 _HM_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 _KEY = "pref."
+DND_TEXT = "Я сейчас занят, не беспокой меня. Следующие сообщения будут удаляться."
 
 
 def parse_hm(value: str) -> str | None:
@@ -107,7 +108,22 @@ class Prefs:
     def autoreply_on(self) -> bool:
         return self._v.get("autoreply_on", "1") == "1"
 
+    @property
+    def dnd_on(self) -> bool:
+        return self._v.get("dnd_on", "0") == "1"
+
+    @property
+    def dnd_text(self) -> str:
+        return self._v.get("dnd_text", DND_TEXT)
+
     # ---------- setters ----------
+
+    async def set_dnd_on(self, on: bool) -> None:
+        """Use DndService.set_on: switching the mode also resets who was told."""
+        await self._set("dnd_on", "1" if on else "0")
+
+    async def set_dnd_text(self, text: str) -> None:
+        await self._set("dnd_text", text)
 
     async def set_tz(self, value: str) -> None:
         await self._set("tz", value.strip())

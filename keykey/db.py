@@ -202,6 +202,15 @@ MIGRATIONS: list[str] = [
         created_at INTEGER NOT NULL
     );
     """,
+    # v4: «не беспокоить»: who has already been told, and whom the owner is talking to.
+    """
+    CREATE TABLE dnd_chats (
+        chat_id         INTEGER PRIMARY KEY,
+        warn_message_id INTEGER,
+        media_group_id  TEXT,
+        owner_talks     INTEGER NOT NULL DEFAULT 0
+    );
+    """,
 ]
 
 

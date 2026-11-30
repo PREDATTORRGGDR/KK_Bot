@@ -27,6 +27,7 @@ BACK_TO_MENU = K.only_back("menu")
 
 BOT_COMMANDS = [
     ("menu", "главное меню"), ("help", "шпаргалка"), ("status", "подключение и права"),
+    ("dnd", "не беспокоить"), ("contact", "переслать контакт"),
     ("mode", "режим автоответчика"), ("show_reply", "тексты автоответов"), ("set_reply", "текст автоответа"),
     ("set_cooldown", "период автоответа"), ("schedule", "расписание режимов"),
     ("unanswered", "неотвеченные чаты"), ("set_unanswered", "порог неотвеченных"),
@@ -72,6 +73,36 @@ def get_router(config: Config) -> Router:
         last = fmt_ts(await svc.db.fetchval("SELECT MAX(date) FROM messages"), svc.prefs.zone)
         await reply_owner(message, T.status(conns, mode, source == "schedule", await svc.modes.cooldown_hours(),
                                             total, chats, last), reply_markup=BACK_TO_MENU)
+
+    # ---------- «не беспокоить» / share a contact ----------
+
+    @router.message(Command("dnd"))
+    @safe_handler
+    async def cmd_dnd(message: Message, command: CommandObject, svc: Services) -> None:
+        arg = (command.args or "").strip().lower()
+        if not arg:
+            await send_screen(message, await S.dnd(svc))
+            return
+        if arg not in ("on", "off", "вкл", "выкл"):
+            await reply_owner(message, T.dnd_bad())
+            return
+        await svc.dnd.set_on(arg in ("on", "вкл"))
+        conn = await svc.connections.active()
+        await reply_owner(message, T.dnd_set(svc.prefs.dnd_on, conn.rights() if conn else None))
+
+    @router.message(Command("contact"))
+    @safe_handler
+    async def cmd_contact(message: Message, command: CommandObject, svc: Services) -> None:
+        uid, _ = await target(svc, command.args or "")
+        if uid is None:
+            await reply_owner(message, T.contact_unknown())
+            return
+        try:
+            hint = await svc.share.send(uid)
+        except Exception:
+            logger.exception("Share of %s failed", uid)
+            hint = T.send_failed()
+        await reply_owner(message, hint)
 
     # ---------- modes / autoreply ----------
 

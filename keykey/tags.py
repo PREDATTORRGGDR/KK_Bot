@@ -25,6 +25,7 @@ class TagBehavior:
     keep_cache: bool = False       # cache/media cleanup skips this chat
     purge: bool = False            # delete every new incoming message right after archiving
     needs_delete_all: bool = False  # requires the "delete any messages" right
+    dnd_pass: bool = False         # «не беспокоить» does not apply
 
 
 TAG_REGISTRY: dict[str, TagBehavior] = {
@@ -32,7 +33,8 @@ TAG_REGISTRY: dict[str, TagBehavior] = {
                           no_autoreply=True, silent=True, hide_unanswered=True),
     "mute":   TagBehavior("🔇", ("мут", "mute"), ("размут", "unmute"),
                           no_autoreply=True, silent=True, hide_unanswered=True, purge=True, needs_delete_all=True),
-    "vip":    TagBehavior("⭐", ("вип", "vip"), ("невип", "unvip"), vip_push=True, keep_cache=True),
+    "vip":    TagBehavior("⭐", ("вип", "vip"), ("невип", "unvip"), vip_push=True, keep_cache=True, dnd_pass=True),
+    "pass":   TagBehavior("🔓", ("пропускать", "pass"), ("непропускать", "unpass"), dnd_pass=True),
     "ignore": TagBehavior("🚫", ("игнор", "ignore"), ("неигнор", "unignore"), no_autoreply=True),
     "keep":   TagBehavior("📌", keep_cache=True),
 }

@@ -52,9 +52,10 @@ def connect() -> InlineKeyboardMarkup:
     return kb([url(T.BTN["tg_settings"], "tg://settings")], [back("start")])
 
 
-def menu() -> InlineKeyboardMarkup:
+def menu(dnd_on: bool = False) -> InlineKeyboardMarkup:
     B = T.BTN
     return kb(
+        [b(B["dnd_on"] if dnd_on else B["dnd"], "dnd")],
         [b(B["reply"], "modes"), b(B["contacts"], "contacts")],
         [b(B["unanswered"], "un"), b(B["stats"], "st", "today")],
         [b(B["settings"], "settings"), b(B["help"], "help")],
@@ -111,6 +112,18 @@ def reply(replies: Sequence[tuple[str, str, bool]], enabled: bool,
     )
 
 
+def dnd(on: bool) -> InlineKeyboardMarkup:
+    B = T.BTN
+    return kb([b(B["dnd_on"] if on else B["dnd_off"], "dnd_t")], [b(B["edit_text"], "dnd_e")],
+              [b(B["dnd_pass"], "dnd_x")], [back("menu")])
+
+
+def dnd_exceptions(items: Sequence[tuple[int, str, bool]]) -> InlineKeyboardMarkup:
+    """items: (user id, label, passed)."""
+    return kb(*[[b(f"{'🔓 ' if passed else ''}{label}"[:60], "dnd_p", uid)] for uid, label, passed in items],
+              [back("dnd")])
+
+
 def reply_full(mode: str) -> InlineKeyboardMarkup:
     return kb([b(T.BTN["edit_text"], "rp_m", mode)], [back("reply")])
 
@@ -149,6 +162,7 @@ def card(uid: int, tags: set[str], backup_on: bool, has_backup: bool) -> InlineK
     return kb(
         [t("mute"), t("quiet")],
         [t("vip"), t("ignore")],
+        [t("pass"), b(B["share"], "shr", uid)],
         backup_row,
         [b(B["info"], "info", uid), b(B["export"], "ex_c", uid)],
         [b(B["note"], "note", uid), b(B["reset"], "rs", uid)],

@@ -91,6 +91,13 @@ class ContactsService:
             "SELECT * FROM contacts WHERE is_bot = 0 ORDER BY last_seen DESC LIMIT ?", (limit,))
         return [Contact(r["user_id"], r["first_name"], r["last_name"], r["username"]) for r in rows]
 
+    async def tagged(self, tag: str) -> list[Contact]:
+        rows = await self.db.fetchall(
+            "SELECT ct.user_id, c.first_name, c.last_name, c.username FROM contact_tags ct "
+            "JOIN tags t ON t.id = ct.tag_id LEFT JOIN contacts c ON c.user_id = ct.user_id "
+            "WHERE t.name = ? ORDER BY ct.created_at DESC", (tag,))
+        return [Contact(r["user_id"], r["first_name"], r["last_name"], r["username"]) for r in rows]
+
     async def search(self, query: str, limit: int = 10) -> list[Contact]:
         q = f"%{query.strip().lstrip('@').lower()}%"
         rows = await self.db.fetchall(

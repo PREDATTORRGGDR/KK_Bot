@@ -35,6 +35,7 @@ ACTIONS: dict[str, str] = {
     "карточка": "card", "card": "card",
     "инфо": "info", "info": "info", "dox": "info", "докс": "info",
     "сброс": "reset", "reset": "reset",
+    "контакт": "share", "contact": "share",
     "спам": "spam", "spam": "spam",
     "стоп": "stop", "stop": "stop",
     "печатает": "typing", "typing": "typing",
@@ -115,6 +116,10 @@ async def _info(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) ->
 
 async def _reset(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> str:
     return await reset_contact(svc, chat_id)
+
+
+async def _share(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> str:
+    return await svc.share.send(chat_id)
 
 
 _PAUSE_RE = re.compile(r"^(\d+(?:[.,]\d+)?)\s*(?:с|сек|s|sec)\s+(.+)$", re.S | re.I)
@@ -224,7 +229,7 @@ async def _coin(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) ->
 
 
 HANDLERS: dict[str, Handler] = {
-    "note": _note, "tag": _tag, "untag": _untag, "card": _card, "info": _info, "reset": _reset,
+    "note": _note, "tag": _tag, "untag": _untag, "card": _card, "info": _info, "reset": _reset, "share": _share,
     "spam": _spam, "stop": _stop, "typing": _typing, "vanish": _vanish, "dice": _dice, "coin": _coin,
 }
 
@@ -246,6 +251,8 @@ async def handle_chat_command(message: Message, conn: ConnectionInfo, svc: Servi
         return True
 
     deleting = await delete_command(message, conn, svc)
+    if ACTIONS.get(word) == "share":  # the command may be the first thing seen in this chat
+        await svc.archive.upsert_contact(message.chat, int(message.date.timestamp()))
 
     if word in TAG_WORDS:
         tag, on = TAG_WORDS[word]
