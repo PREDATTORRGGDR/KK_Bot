@@ -923,13 +923,22 @@ async def type_love_check(svc, session, feed, press, om):
     funmod.LOVE_STEP = 0.05
     await svc.prefs.toggle_notify("edited", True)
     assert svc.prefs.notify("edited", True)
-    n, mid = await says(".love люблю <тебя>")
-    await asyncio.sleep(1.0)
+    frames = T.love_frames()
+    for frame in frames:
+        rows = [row.replace("❤️", "#") for row in frame.split(chr(10))]
+        for color in ("🧡", "💚", "💙", "💜"):
+            rows = [row.replace(color, "#") for row in rows]
+        rows = [row.replace("🤍", ".") for row in rows]
+        assert len(rows) == 9 and all(len(row) == 9 and row == row[::-1] and set(row) <= {"#", "."} for row in rows), rows
+        assert set(rows[0] + rows[-1]) == {"."} and all(row[0] == row[-1] == "." for row in rows), "white frame"
+    n, mid = await says(".love лишнее")
+    await asyncio.sleep(1.5)
     first = to_chat(n)
-    assert [c.text for c in first] == ["❤️"] and first[0].business_connection_id == "bc1"
+    assert [c.text for c in first] == frames[:1] and first[0].business_connection_id == "bc1"
     edits = session.of(EditMessageText, n)
-    assert len(edits) == 5 and all(e.business_connection_id == "bc1" and e.chat_id == CLIENT for e in edits)
-    assert edits[-1].text.endswith("люблю <тебя>") and "❤️❤️❤️" in edits[-1].text and edits[-1].parse_mode is None
+    assert [e.text for e in edits] == frames[1:], len(edits)
+    assert all(e.business_connection_id == "bc1" and e.chat_id == CLIENT and e.parse_mode is None for e in edits)
+    assert frames[-1] == frames[1] and "❤️" in frames[-1]
     love_id = edits[-1].message_id
     n = len(session.calls)
     bot_user = User(id=1, is_bot=True, first_name="bot")
@@ -947,7 +956,7 @@ async def type_love_check(svc, session, feed, press, om):
     session.rights = FULL
     await feed(business_connection=BusinessConnection(id="bc1", user=owner, user_chat_id=OWNER, date=NOW,
                                                       is_enabled=True, rights=FULL))
-    ok(".love: one message edited into a heart with the text; its edits are silent; needs the reply right")
+    ok(".love: one message, 9x9 symmetric heart that beats and changes colours; silent edits; needs the reply right")
 
 
 async def short_guide_check(svc, session, feed, press, om):

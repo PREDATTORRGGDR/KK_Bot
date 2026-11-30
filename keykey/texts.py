@@ -245,7 +245,7 @@ HELP_BLOCKS: dict[str, tuple[str, str, list[tuple[str, str]], str]] = {
         (".стоп", "остановить спам или отменить .type"),
         (".печатает 10", "«печатает…» до 60 с"),
         (".type 10с уже еду", "«печатает…», потом отправит текст (1м = минута)"),
-        (".love люблю тебя", "анимированное сердце"),
+        (".love", "анимированное сердце"),
         (".исчез 30 секрет", "сообщение исчезнет через 30 с"),
         (".исчез 30", "подписью к фото или ответом на свой стикер, фото"),
         (".кубик", "бросить кубик"),
@@ -746,17 +746,20 @@ def type_stopped(name: str) -> str:
     return ok(f"Остановил · {esc(name)}")
 
 
-_HEART = ("🤍❤️❤️🤍❤️❤️🤍", "❤️❤️❤️❤️❤️❤️❤️", "❤️❤️❤️❤️❤️❤️❤️", "🤍❤️❤️❤️❤️❤️🤍",
-          "🤍🤍❤️❤️❤️🤍🤍", "🤍🤍🤍❤️🤍🤍🤍")
+# «.love»: 9×9 canvases ('#' = heart, '.' = background), so the picture keeps a white frame on all sides
+_HEART_BIG = (".........", "..##.##..", ".#######.", ".#######.", ".#######.", "..#####..", "...###...",
+              "....#....", ".........")
+_HEART_SMALL = (".........", ".........", "...#.#...", "..#####..", "..#####..", "...###...", "....#....",
+                ".........", ".........")
 
 
-def love_frames(text: str) -> list[str]:
-    """«.love»: the states one message goes through (plain text, no markup)."""
-    art = lambda color: "\n".join(_HEART).replace("❤️", color)
-    frames = ["❤️", art("❤️"), art("🧡"), art("💜"), art("❤️")]
-    if text:
-        frames.append(f"{art('❤️')}\n\n{truncate(text, 1000)}")
-    return frames
+def love_frames() -> list[str]:
+    """The states one message goes through (plain text): two heartbeats, colours, red again."""
+    def art(canvas: Sequence[str], color: str = "❤️") -> str:
+        return "\n".join("".join(color if cell == "#" else "🤍" for cell in row) for row in canvas)
+
+    beat = [art(_HEART_SMALL), art(_HEART_BIG)]
+    return beat * 2 + [art(_HEART_BIG, color) for color in ("🧡", "💚", "💙", "💜")] + beat
 
 
 def love_done(name: str) -> str:

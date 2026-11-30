@@ -322,7 +322,7 @@ async def type_and_send(message: Message, conn: ConnectionInfo, svc: Services, a
 
 
 async def _love(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> str:
-    await svc.fun.love(conn, chat_id, T.love_frames(args))
+    await svc.fun.love(conn, chat_id, T.love_frames())
     return T.love_done((await svc.contacts.get(chat_id)).name)
 
 
