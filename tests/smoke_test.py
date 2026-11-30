@@ -32,10 +32,13 @@ from aiogram.types import (BusinessBotRights, BusinessConnection, BusinessMessag
 from PIL import Image
 
 from keykey import db as dbmod
+from keykey import texts as T
 from keykey.config import get_config
 from keykey.container import Services
 from keykey.db import Database
+from keykey.handlers import owner as owner_commands
 from keykey.handlers import screens as S
+from keykey.handlers.inline_commands import ACTIONS, TAG_WORDS
 from keykey.keyboards import CB
 from keykey.services.db_backup import split_file
 from keykey.main import build_dispatcher, db_backup_job, digest_job
@@ -703,6 +706,54 @@ async def templates_check(svc, session, feed, press, om):
     ok("template limits: 60 at most, list and a 4000-character template fit one message")
 
 
+async def guide_check(svc, session, feed, press, om):
+    """«.гайд» / «/guide»: complete, readable, every page fits one message."""
+    visible = lambda text: html.unescape(re.sub(r"<[^>]+>", "", text))
+    for key in ["", *T.PAGES]:
+        text, markup = await S.guide(key)
+        assert len(visible(text)) <= 4096, (key, len(visible(text)))
+        stack = []
+        for closing, tag in re.findall(r"<(/?)([a-z]+)[^>]*>", text):
+            if closing:
+                assert stack and stack.pop() == tag, (key, tag)
+            else:
+                stack.append(tag)
+        assert not stack and "<" not in re.sub(r"<[^>]+>", "", text), (key, stack)
+        assert all(len(b.callback_data.encode()) <= 64 for row in markup.inline_keyboard for b in row)
+
+    everything = visible(chr(10).join(T.guide(k) for k in T.PAGES))
+    missing = [f".{w}" for w in [*ACTIONS, *TAG_WORDS] if not re.search(rf"\.{w}(?![\w])", everything)]
+    source = Path(owner_commands.__file__).read_text(encoding="utf-8")
+    slash = {w for group in re.findall(r"Command(?:Start)?\(([^)]*)\)", source) for w in re.findall(r'"(\w+)"', group)}
+    slash |= set(owner_commands.DM_TAG_COMMANDS) | {c for c, _ in owner_commands.BOT_COMMANDS} | {"start", "menu", "help"}
+    missing += [f"/{w}" for w in sorted(slash) if not re.search(rf"/{w}(?![\w])", everything)]
+    assert not missing, f"not in the guide: {missing}"
+    ok(f"guide: {len(T.PAGES)} pages fit, valid HTML; all chat and {len(slash)} slash commands are in it")
+
+    for mid, cmd in ((9100, ".гайд"), (9101, ".Guide")):
+        n = len(session.calls)
+        await feed(business_message=bmsg(mid, OWNER, cmd))
+        assert isinstance(session.calls[n], DeleteBusinessMessages) and session.calls[n].message_ids == [mid]
+        out = session.of(SendMessage, n)
+        assert [c.chat_id for c in out] == [OWNER] and "Гайд" in out[0].text, out
+        assert len(buttons_of(out[0].reply_markup)) == len(T.PAGES) + 1
+    n = len(session.calls)
+    await feed(message=om("/guide"))
+    assert "Гайд" in session.of(SendMessage, n)[-1].text
+    shown = lambda calls: [c for c in calls if isinstance(c, EditMessageText)][-1]
+    page = shown(await press("g", "basics"))
+    assert "Раздел 1 из" in page.text and "‹ Раздел" not in buttons_of(page.reply_markup)
+    seen = 1
+    while "Раздел ›" in buttons_of(page.reply_markup):
+        calls = await press(*buttons_of(page.reply_markup)["Раздел ›"].split(":")[1:])
+        page, seen = shown(calls), seen + 1
+    assert seen == len(T.PAGES), seen
+    n = len(session.calls)
+    await feed(message=om("/template гайд текст"))
+    assert "занято" in session.of(SendMessage, n)[-1].text
+    ok("guide: .гайд / .guide / /guide open the contents; «Раздел ›» walks all pages; the word is reserved")
+
+
 async def migration_check():
     """4) v1 DB with data -> v2 without loss; spam/mute -> quiet."""
     path = work / "old.db"
@@ -820,7 +871,8 @@ async def main():
                ("bkt", CLIENT), ("bkt", CLIENT), ("ex",), ("ex_c", CLIENT), ("settings",), ("un_h", "+1"),
                ("un_h", "-1"), ("dbt",), ("dbt",), ("ntf",), ("ntf_t", "edited", 0), ("ntf_t", "edited", 0),
                ("dnd",), ("dnd_t",), ("dnd_t",), ("dnd_x",), ("dnd_p", CLIENT), ("dnd_p", CLIENT),
-               ("tpl",), ("tpl_add",), ("tpl",)]
+               ("tpl",), ("tpl_add",), ("tpl",), ("help",), ("g",), ("g", "basics"), ("g", "dnd"), ("g", "faq"),
+               ("g", "nope")]
     for btn in buttons:
         calls = await press(*btn)
         edits = [c for c in calls if isinstance(c, EditMessageText)]
@@ -1056,6 +1108,7 @@ async def main():
     await new_features(svc, session, feed, press, om)
     await dnd_and_share(svc, session, feed, press, om)
     await templates_check(svc, session, feed, press, om)
+    await guide_check(svc, session, feed, press, om)
 
     await svc.fun.stop()
     await svc.backup.drain()

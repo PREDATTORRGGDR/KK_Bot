@@ -38,6 +38,7 @@ ACTIONS: dict[str, str] = {
     "сброс": "reset", "reset": "reset",
     "контакт": "share", "contact": "share",
     "заготовки": "templates", "шаблоны": "templates", "templates": "templates",
+    "гайд": "guide", "guide": "guide",
     "спам": "spam", "spam": "spam",
     "стоп": "stop", "stop": "stop",
     "печатает": "typing", "typing": "typing",
@@ -136,6 +137,10 @@ async def _share(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -
 
 async def _templates(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> Reply:
     return await S.templates(svc)
+
+
+async def _guide(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> Reply:
+    return await S.guide()
 
 
 _PAUSE_RE = re.compile(r"^(\d+(?:[.,]\d+)?)\s*(?:с|сек|s|sec)\s+(.+)$", re.S | re.I)
@@ -246,7 +251,7 @@ async def _coin(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) ->
 
 HANDLERS: dict[str, Handler] = {
     "note": _note, "tag": _tag, "untag": _untag, "card": _card, "info": _info, "reset": _reset, "share": _share,
-    "templates": _templates,
+    "templates": _templates, "guide": _guide,
     "spam": _spam, "stop": _stop, "typing": _typing, "vanish": _vanish, "dice": _dice, "coin": _coin,
 }
 

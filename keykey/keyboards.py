@@ -70,6 +70,7 @@ def only_back(a: str = "menu", *v: object) -> InlineKeyboardMarkup:
 def help_main() -> InlineKeyboardMarkup:
     B = T.BTN
     return kb(
+        [b(B["guide"], "g")],
         [b(B["help_media"], "hb", "media"), b(B["help_contacts"], "hb", "contacts")],
         [b(B["help_fun"], "hb", "fun"), b(B["help_modes"], "hb", "modes")],
         [b(B["help_account"], "hb", "account")],
@@ -123,6 +124,20 @@ def dnd_exceptions(items: Sequence[tuple[int, str, bool]]) -> InlineKeyboardMark
     """items: (user id, label, passed)."""
     return kb(*[[b(f"{'🔓 ' if passed else ''}{label}"[:60], "dnd_p", uid)] for uid, label, passed in items],
               [back("dnd")])
+
+
+def guide(page: str) -> InlineKeyboardMarkup:
+    B = T.BTN
+    keys = list(T.PAGES)
+    if page not in keys:
+        return kb(*chunk([b(T.guide_button(k), "g", k) for k in keys], 2), [back("menu")])
+    i = keys.index(page)
+    turn = []
+    if i > 0:
+        turn.append(b(B["guide_prev"], "g", keys[i - 1]))
+    if i < len(keys) - 1:
+        turn.append(b(B["guide_next"], "g", keys[i + 1]))
+    return kb(turn, [b(B["guide_index"], "g")], [back("menu")])
 
 
 def templates(items: Sequence[tuple[int, str]]) -> InlineKeyboardMarkup:

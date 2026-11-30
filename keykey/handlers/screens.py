@@ -51,6 +51,10 @@ async def dnd_exceptions(svc: Services) -> Screen:
     return T.dnd_exceptions(), K.dnd_exceptions(items)
 
 
+async def guide(page: str = "") -> Screen:
+    return T.guide(page), K.guide(page)
+
+
 async def templates(svc: Services) -> Screen:
     items = await svc.templates.all()
     return (T.templates_screen([(t.name, t.text) for t in items]),

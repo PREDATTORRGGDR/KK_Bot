@@ -153,6 +153,13 @@ async def a_dnd_pass(cb, svc, v, state):
     return T.toast_done()
 
 
+# guide
+
+@action("g")
+async def a_guide(cb, svc, v, state):
+    await edit(cb, *await S.guide(v[0] if v else ""))
+
+
 # «заготовки»
 
 @action("tpl")

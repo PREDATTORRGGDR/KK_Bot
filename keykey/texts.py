@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable, Mapping, Sequence
 
+from keykey.guide_texts import INTRO, PAGES
 from keykey.utils import esc, full_name, truncate
 
 BRAND = "🔑 keykey"
@@ -153,6 +154,7 @@ BTN = {
     "reply_on": "Автоответ: вкл ✅", "reply_off": "Автоответ: выкл ❌",
     "dnd": "🔕 Не беспокоить", "dnd_on": "Не беспокоить: вкл ✅", "dnd_off": "Не беспокоить: выкл ❌",
     "dnd_pass": "🔓 Исключения", "pass": "🔓 Пропускать", "share": "📇 Переслать контакт",
+    "guide": "📖 Полный гайд", "guide_index": "📖 Разделы", "guide_prev": "‹ Раздел", "guide_next": "Раздел ›",
     "templates": "📝 Заготовки", "tpl_add": "➕ Новая заготовка", "tpl_rename": "🔤 Название",
     "tpl_delete": "🗑 Удалить", "tpl_delete_yes": "🗑 Да, удалить",
     "search": "🔎 Поиск", "backups": "💾 Бэкапы",
@@ -538,7 +540,7 @@ def coin_done(side: str, name: str) -> str:
 
 
 def unknown_cmd() -> str:
-    return err("Не понял команду. Список: /help")
+    return err("Не понял команду. Список: /help, подробно: /guide")
 
 
 def no_reply_right() -> str:
@@ -647,6 +649,22 @@ SHARE_HINTS = {
 def share_hint(kind: str) -> str:
     icon = "" if SHARE_HINTS[kind].startswith("⚠️") else "📇 "
     return icon + SHARE_HINTS[kind]
+
+
+# ───────────────────────── guide ─────────────────────────
+
+def guide(page: str) -> str:
+    """The contents screen, or one page of the guide (wording lives in guide_texts)."""
+    if page not in PAGES:
+        return f"{head('📖', 'Гайд')}\n{INTRO}"
+    icon, title, body = PAGES[page]
+    number = list(PAGES).index(page) + 1
+    return f"{head(icon, title)}\n{body}\n\n<i>Раздел {number} из {len(PAGES)}</i>"
+
+
+def guide_button(page: str) -> str:
+    icon, title, _ = PAGES[page]
+    return f"{icon} {title}"
 
 
 # ───────────────────────── «заготовки» ─────────────────────────

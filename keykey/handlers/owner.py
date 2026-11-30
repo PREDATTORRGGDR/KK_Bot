@@ -26,7 +26,8 @@ logger = logging.getLogger("keykey.owner")
 BACK_TO_MENU = K.only_back("menu")
 
 BOT_COMMANDS = [
-    ("menu", "главное меню"), ("help", "шпаргалка"), ("status", "подключение и права"),
+    ("menu", "главное меню"), ("help", "шпаргалка"), ("guide", "гайд по всем функциям"),
+    ("status", "подключение и права"),
     ("dnd", "не беспокоить"), ("contact", "переслать контакт"), ("templates", "заготовки текстов"),
     ("mode", "режим автоответчика"), ("show_reply", "тексты автоответов"), ("set_reply", "текст автоответа"),
     ("set_cooldown", "период автоответа"), ("schedule", "расписание режимов"),
@@ -103,6 +104,13 @@ def get_router(config: Config) -> Router:
             logger.exception("Share of %s failed", uid)
             hint = T.send_failed()
         await reply_owner(message, hint)
+
+    # ---------- guide ----------
+
+    @router.message(Command("guide"))
+    @safe_handler
+    async def cmd_guide(message: Message) -> None:
+        await send_screen(message, await S.guide())
 
     # ---------- «заготовки» ----------
 
