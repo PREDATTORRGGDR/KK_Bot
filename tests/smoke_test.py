@@ -3,6 +3,7 @@
 Run: python tests/smoke_test.py   (needs requirements.txt installed)
 """
 import asyncio
+import html
 import io
 import os
 import re
@@ -345,6 +346,37 @@ async def new_features(svc, session, feed, press, om):
     assert await db.fetchval("SELECT COUNT(*) FROM pending_deletes") == 0
     assert len([c for c in session.of(SendMessage, n) if "Формат" in c.text]) == 1
     ok(".исчез: caption on photo (whole album), reply to own sticker; partner's messages untouched")
+
+    # ----- autoreply texts are shown whole -----
+    medium = "а" * 900 + " <конец сна>"
+    await svc.modes.set_reply_text("sleep", medium)
+    await svc.modes.set_reply_text("work", "строка\n" * 12 + "конец работы")
+    n = len(session.calls)
+    await feed(message=om("/show_reply"))
+    shown = session.of(SendMessage, n)[-1]
+    assert "а" * 900 + " &lt;конец сна&gt;" in shown.text and "конец работы" in shown.text
+    assert "expandable" not in shown.text and "👁" not in str(shown.reply_markup)
+    huge = {mode: letter * 3900 + f" хвост-{mode}" for mode, letter in (("sleep", "<"), ("busy", "&"))}
+    for mode, value in huge.items():
+        await svc.modes.set_reply_text(mode, value)
+    n = len(session.calls)
+    await feed(message=om("/show_reply"))
+    shown = session.of(SendMessage, n)[-1]
+    visible = html.unescape(re.sub(r"<[^>]+>", "", shown.text))
+    assert len(visible) <= 4096 and "конец работы" in visible, len(visible)
+    views = [t for t in buttons_of(shown.reply_markup) if t.startswith("👁")]
+    assert len(views) == 2, views
+    for mode, value in huge.items():
+        calls = await press("rp_v", mode)
+        full = [c for c in calls if isinstance(c, EditMessageText)][-1].text
+        assert html.escape(value) in full or value.replace("&", "&amp;").replace("<", "&lt;") in full, mode
+        assert len(html.unescape(re.sub(r"<[^>]+>", "", full))) <= 4096
+    long_input = "б" * 3500 + " финал"
+    await press("rp_m", "busy")
+    await feed(message=om(long_input))
+    assert long_input in session.of(EditMessageText)[-1].text, "preview cut"
+    await press("menu")
+    ok("autoreply texts: whole on one screen when they fit; huge ones open in full by the 👁 button; preview whole")
 
     # ----- daily database copy -----
     assert svc.prefs.backup_auto and svc.prefs.backup_time == "04:00"

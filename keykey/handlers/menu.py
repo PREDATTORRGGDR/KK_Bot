@@ -213,6 +213,11 @@ async def a_cooldown(cb, svc, v, state):
     return T.toast_done()
 
 
+@action("rp_v")
+async def a_reply_view(cb, svc, v, state):
+    await edit(cb, *await S.reply_full(svc, v[0]))
+
+
 @action("rp_edit")
 async def a_reply_edit(cb, svc, v, state):
     await edit(cb, T.reply_pick_mode(), K.reply_modes())

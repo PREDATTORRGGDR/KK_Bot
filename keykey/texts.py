@@ -16,6 +16,8 @@ BRAND = "🔑 keykey"
 QUOTE_LIMIT = 1500
 COLLAPSE_CHARS = 200  # longer quotes are collapsed
 COLLAPSE_LINES = 4
+REPLY_BUDGET = 3700  # characters for all autoreply texts on one screen (message limit is 4096)
+REPLY_FULL = 4000  # one autoreply text on its own screen
 
 
 # ───────────────────────── basics ─────────────────────────
@@ -59,6 +61,11 @@ def quote(text: str | None, limit: int = QUOTE_LIMIT, strike: bool = False) -> s
     if len(text) > COLLAPSE_CHARS or text.count("\n") >= COLLAPSE_LINES:
         return expandable(body)
     return f"<blockquote>{body}</blockquote>"
+
+
+def full_quote(text: str, limit: int = REPLY_FULL) -> str:
+    """Open (never collapsed) quote. Telegram counts characters before escaping, so cut the raw text."""
+    return f"<blockquote>{esc(truncate(text, limit))}</blockquote>"
 
 
 def person(first: str | None, last: str | None = None, username: str | None = None,
@@ -666,15 +673,40 @@ def schedule_toggled(on: bool) -> str:
     return ok(f"Расписание {on_off(on)}")
 
 
+def reply_limits(replies: Sequence[tuple[str, str, bool]]) -> dict[str, int]:
+    """How many characters of each mode's text fit on the common screen: short texts stay whole,
+    long ones share what is left."""
+    items = sorted(((len(text or ""), mode) for mode, text, _ in replies if mode != "off"))
+    left, limits = REPLY_BUDGET, {}
+    for i, (length, mode) in enumerate(items):
+        limits[mode] = min(length, left // (len(items) - i))
+        left -= limits[mode]
+    return limits
+
+
+def long_replies(replies: Sequence[tuple[str, str, bool]]) -> list[str]:
+    """Modes whose text does not fit the common screen."""
+    limits = reply_limits(replies)
+    return [mode for mode, text, _ in replies if mode != "off" and len(text or "") > limits[mode]]
+
+
 def reply_screen(replies: Sequence[tuple[str, str, bool]], current: str, cooldown: float, enabled: bool) -> str:
+    limits = reply_limits(replies)
     lines = [head("✏️", "Тексты автоответа"), "",
              f"Автоответ: {on_off(enabled)} · раз в {cooldown:g} ч на человека", ""]
     for mode, text, on in replies:
         if mode == "off":
             continue
         mark = " 👈 сейчас" if mode == current else ""
-        lines.append(f"{mode_label(mode)} {'✅' if on else '❌'}{mark}\n{quote(text, 300) if text else '<i>пусто</i>'}")
+        body = full_quote(text, limits[mode]) if text else "<i>пусто</i>"
+        lines.append(f"{mode_label(mode)} {'✅' if on else '❌'}{mark}\n{body}")
+    if long_replies(replies):
+        lines.append("Длинный текст целиком: кнопка 👁 ниже.")
     return "\n".join(lines)
+
+
+def reply_full(mode: str, text: str) -> str:
+    return f"{head('✏️', 'Автоответ')} · {mode_label(mode)}\n{full_quote(text)}"
 
 
 def reply_pick_mode() -> str:
@@ -686,7 +718,7 @@ def reply_ask_text(mode: str) -> str:
 
 
 def reply_preview(mode: str, text: str) -> str:
-    return f"{head('✏️', 'Проверь текст')}\n\n{mode_label(mode)}\n{quote(text)}\nСохранить?"
+    return f"{head('✏️', 'Проверь текст')}\n\n{mode_label(mode)}\n{full_quote(text)}\nСохранить?"
 
 
 def reply_saved(mode: str) -> str:

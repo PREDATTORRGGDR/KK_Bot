@@ -97,16 +97,22 @@ def hours(a: str, prefix: Sequence[object], back_to: tuple[str, ...]) -> InlineK
     return kb(*chunk(btns, 6), [back(*back_to)])
 
 
-def reply(replies: Sequence[tuple[str, str, bool]], enabled: bool) -> InlineKeyboardMarkup:
+def reply(replies: Sequence[tuple[str, str, bool]], enabled: bool,
+          long: Sequence[str] = ()) -> InlineKeyboardMarkup:
     B = T.BTN
     toggles = [b(f"{T.mode_label(m)} {'✅' if on else '❌'}", "rp_t", m) for m, _, on in replies if m != "off"]
     return kb(
         toggles,
+        [b(f"👁 {T.mode_label(m)}", "rp_v", m) for m in long],
         [b(B["edit_text"], "rp_edit")],
         [b(B["cd_minus"], "cd", "-1"), b(B["cd_plus"], "cd", "+1"), b(B["cd_24"], "cd", "24")],
         [b(B["reply_on"] if enabled else B["reply_off"], "rp_all")],
         [back("modes")],
     )
+
+
+def reply_full(mode: str) -> InlineKeyboardMarkup:
+    return kb([b(T.BTN["edit_text"], "rp_m", mode)], [back("reply")])
 
 
 def reply_modes() -> InlineKeyboardMarkup:

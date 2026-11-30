@@ -62,7 +62,14 @@ async def reply(svc: Services) -> Screen:
     mode, _ = await svc.modes.effective_mode()
     cooldown = await svc.modes.cooldown_hours()
     return (T.reply_screen(replies, mode, cooldown, svc.prefs.autoreply_on),
-            K.reply(replies, svc.prefs.autoreply_on))
+            K.reply(replies, svc.prefs.autoreply_on, T.long_replies(replies)))
+
+
+async def reply_full(svc: Services, mode: str) -> Screen:
+    text, _ = await svc.modes.get_reply(mode)
+    if not text:
+        return await reply(svc)
+    return T.reply_full(mode, text), K.reply_full(mode)
 
 
 async def contacts(svc: Services) -> Screen:
