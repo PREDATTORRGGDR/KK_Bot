@@ -181,6 +181,38 @@ async def _vanish(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) 
     return T.vanish_done(seconds, (await svc.contacts.get(chat_id)).name)
 
 
+async def vanish_message(svc: Services, conn: ConnectionInfo, target: Message, seconds: int) -> str:
+    """«.исчез N» for a message that already exists (photo, sticker, anything of the owner's)."""
+    if target.from_user is None or target.from_user.id != svc.config.owner_id:
+        return T.vanish_only_own()
+    if not VANISH_MIN <= seconds <= VANISH_MAX:
+        return T.vanish_hint()
+    if not conn.can_delete:
+        return T.vanish_no_right()
+    await svc.fun.schedule_delete(conn, target.chat.id, target.message_id, seconds)
+    return T.vanish_done(seconds, (await svc.contacts.get(target.chat.id)).name)
+
+
+_VANISH_CAPTION_RE = re.compile(r"^\.(?:исчез|vanish)(?:\s+(\d+))?(?=\s|$)", re.I)
+
+
+async def vanish_media(message: Message, conn: ConnectionInfo, svc: Services) -> None:
+    """Owner's photo / video / file sent with the caption «.исчез N» (and the rest of its album)."""
+    if message.sender_business_bot is not None:
+        return
+    group = message.media_group_id
+    m = _VANISH_CAPTION_RE.match(message.caption or "")
+    if m is None:
+        seconds = svc.fun.album_seconds(group) if group else None
+        if seconds is not None:
+            await svc.fun.schedule_delete(conn, message.chat.id, message.message_id, seconds)
+        return
+    seconds = int(m.group(1) or 0)
+    if group and conn.can_delete and VANISH_MIN <= seconds <= VANISH_MAX:
+        svc.fun.remember_album(group, seconds)
+    await notify_owner(svc.bot, svc.config, await vanish_message(svc, conn, message, seconds))
+
+
 async def _dice(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> str:
     await svc.fun.dice(conn, chat_id)
     return T.dice_done((await svc.contacts.get(chat_id)).name)
@@ -218,7 +250,9 @@ async def handle_chat_command(message: Message, conn: ConnectionInfo, svc: Servi
     if word in TAG_WORDS:
         tag, on = TAG_WORDS[word]
         reply = (await set_tag(svc, chat_id, tag, on))[1]
-    elif word in ACTIONS:
+    elif ACTIONS[word] == "vanish" and message.reply_to_message is not None and args.isdigit():
+        reply = await vanish_message(svc, conn, message.reply_to_message, int(args))
+    else:
         action = ACTIONS[word]
         if action in SENDING and not conn.can_reply:
             reply = T.no_reply_right()

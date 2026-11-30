@@ -9,7 +9,8 @@ from aiogram.types import BusinessConnection, BusinessMessagesDeleted, Message
 from keykey import texts as T
 from keykey.config import Config
 from keykey.container import Services
-from keykey.handlers.inline_commands import auto_rescue, handle_chat_command, handle_rescue, is_rescue_dot
+from keykey.handlers.inline_commands import (auto_rescue, handle_chat_command, handle_rescue, is_rescue_dot,
+                                             vanish_media)
 from keykey.services.media import message_text
 from keykey.tags import has_flag
 from keykey.utils import fmt_ts, notify_owner, safe_handler
@@ -57,6 +58,8 @@ def get_router(config: Config) -> Router:
                 await _save(svc, message, conn.id)
             return
 
+        if is_owner:
+            await vanish_media(message, conn, svc)  # before saving: album parts are handled concurrently
         await _save(svc, message, conn.id)  # cache before anything else (mute purge relies on it)
         if is_owner:
             await auto_rescue(message, conn, svc)

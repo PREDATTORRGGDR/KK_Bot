@@ -318,6 +318,34 @@ async def new_features(svc, session, feed, press, om):
     assert "твоё сообщение" in session.of(SendMessage, n)[-1].text
     ok("notification switches: partner deletions off/on, own deletions opt-in")
 
+    # ----- .исчез for photos and stickers -----
+    sticker = Sticker(file_id="STK9", file_unique_id="v9", type="regular", width=512, height=512,
+                      is_animated=False, is_video=False)
+    own_sticker = bmsg(5600, OWNER, sticker=sticker)
+    await feed(business_message=own_sticker)
+    n = len(session.calls)
+    await feed(business_message=bmsg(5601, OWNER, ".исчез 3", reply_to_message=own_sticker))
+    assert session.calls[n].message_ids == [5601] and "Исчезнет через 3 сек" in session.of(SendMessage, n)[-1].text
+    await feed(business_message=bmsg(5602, OWNER, caption=".исчез 3", photo=photo("VP1", "v1"), media_group_id="g1"))
+    await feed(business_message=bmsg(5603, OWNER, photo=photo("VP2", "v2"), media_group_id="g1"))
+    await feed(business_message=bmsg(5604, OWNER, photo=photo("VP3", "v3")))  # not part of the album
+    assert await db.fetchval("SELECT COUNT(*) FROM pending_deletes") == 3
+    assert not [c for c in session.of(SendMessage, n) if c.chat_id == CLIENT]
+    await asyncio.sleep(3.5)
+    gone = sorted(i for d in session.of(DeleteBusinessMessages, n) for i in d.message_ids)
+    assert gone == [5600, 5601, 5602, 5603], gone
+    assert await db.fetchval("SELECT COUNT(*) FROM pending_deletes") == 0
+    n = len(session.calls)
+    await feed(business_message=bmsg(5606, OWNER, ".исчез 3", reply_to_message=bmsg(5605, CLIENT, sticker=sticker)))
+    assert "только твои" in session.of(SendMessage, n)[-1].text
+    n = len(session.calls)
+    await feed(business_message=bmsg(5607, OWNER, caption=".исчез", photo=photo("VP4", "v4")))
+    await feed(business_message=bmsg(5608, CLIENT, caption=".исчез 3", photo=photo("VP5", "v5")))
+    await feed(business_message=bmsg(5609, OWNER, caption=".исчезни 3", photo=photo("VP6", "v6")))
+    assert await db.fetchval("SELECT COUNT(*) FROM pending_deletes") == 0
+    assert len([c for c in session.of(SendMessage, n) if "Формат" in c.text]) == 1
+    ok(".исчез: caption on photo (whole album), reply to own sticker; partner's messages untouched")
+
     # ----- daily database copy -----
     assert svc.prefs.backup_auto and svc.prefs.backup_time == "04:00"
     for trigger in (db_backup_job(svc), lambda: press("dbn"), lambda: feed(message=om("/db_backup"))):

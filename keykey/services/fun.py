@@ -10,10 +10,11 @@ from aiogram import Bot
 from aiogram.exceptions import TelegramRetryAfter
 from aiogram.types import Message
 
+from keykey import texts as T
 from keykey.db import Database
 from keykey.services.archive import ArchiveService
 from keykey.services.connections import ConnectionInfo, ConnectionService
-from keykey.utils import now_ts
+from keykey.utils import notify_owner, now_ts
 
 logger = logging.getLogger("keykey.fun")
 
@@ -23,6 +24,7 @@ SPAM_DELAY_MAX = 3600
 TYPING_MAX = 60
 TYPING_REPEAT = 4
 VANISH_MIN, VANISH_MAX = 3, 3600
+ALBUMS_KEPT = 50
 
 
 class FunService:
@@ -33,6 +35,7 @@ class FunService:
         self.connections = connections
         self._tasks: set[asyncio.Task[Any]] = set()
         self._spam: dict[int, asyncio.Task[Any]] = {}
+        self._albums: dict[str, int] = {}  # media_group_id -> seconds of an album sent with «.исчез N»
 
     def spawn(self, coro: Coroutine[Any, Any, Any], name: str) -> asyncio.Task[Any]:
         """Background task with a strong reference and error logging."""
@@ -123,18 +126,32 @@ class FunService:
     async def vanish(self, conn: ConnectionInfo, chat_id: int, seconds: int, text: str) -> None:
         """Send text and delete it after `seconds`. Survives restarts via pending_deletes."""
         sent = await self._send(conn, chat_id, text)
+        await self.schedule_delete(conn, chat_id, sent.message_id, seconds)
+
+    async def schedule_delete(self, conn: ConnectionInfo, chat_id: int, message_id: int, seconds: int) -> None:
+        """Delete an existing message after `seconds`."""
         delete_at = now_ts() + seconds
         row_id = await self.db.execute(
             "INSERT INTO pending_deletes (connection_id, chat_id, message_id, delete_at) VALUES (?, ?, ?, ?)",
-            (conn.id, chat_id, sent.message_id, delete_at),
+            (conn.id, chat_id, message_id, delete_at),
         )
-        self.spawn(self._delete_later(row_id, conn.id, chat_id, sent.message_id, seconds), "vanish")
+        self.spawn(self._delete_later(row_id, conn.id, chat_id, message_id, seconds), "vanish")
+
+    def remember_album(self, media_group_id: str, seconds: int) -> None:
+        """The other pictures of an album come as separate messages without a caption."""
+        self._albums[media_group_id] = seconds
+        while len(self._albums) > ALBUMS_KEPT:
+            del self._albums[next(iter(self._albums))]
+
+    def album_seconds(self, media_group_id: str) -> int | None:
+        return self._albums.get(media_group_id)
 
     async def _delete_later(self, row_id: int, conn_id: str, chat_id: int, message_id: int, delay: float) -> None:
         await asyncio.sleep(max(0.0, delay))
         conn = await self.connections.get(conn_id)
-        if conn is not None:
-            await self.archive.bot_delete(conn, chat_id, [message_id], "vanish")
+        if conn is not None and not await self.archive.bot_delete(conn, chat_id, [message_id], "vanish"):
+            who = await self.archive.contact_link(chat_id)
+            await notify_owner(self.bot, self.archive.config, T.vanish_failed(who))
         await self.db.execute("DELETE FROM pending_deletes WHERE id = ?", (row_id,))
 
     async def resume_pending(self) -> None:

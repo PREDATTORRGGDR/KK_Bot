@@ -228,6 +228,7 @@ HELP_BLOCKS: dict[str, tuple[str, str, list[tuple[str, str]], str]] = {
         (".стоп", "остановить спам"),
         (".печатает 10", "«печатает…» до 60 с"),
         (".исчез 30 секрет", "сообщение исчезнет через 30 с"),
+        (".исчез 30", "подписью к фото или ответом на свой стикер, фото"),
         (".кубик", "бросить кубик"),
         (".монетка", "орёл или решка"),
     ], ""),
@@ -490,7 +491,20 @@ def vanish_done(seconds: int, name: str) -> str:
 
 
 def vanish_hint() -> str:
-    return err("Формат: <code>.исчез &lt;3–3600&gt; &lt;текст&gt;</code>\nПример: <code>.исчез 30 секрет</code>")
+    return err("Формат: <code>.исчез &lt;3–3600&gt; &lt;текст&gt;</code>\nПример: <code>.исчез 30 секрет</code>\n"
+               "Фото: подпись <code>.исчез 30</code>. Стикер или уже отправленное: ответь на него <code>.исчез 30</code>")
+
+
+def vanish_only_own() -> str:
+    return err("<code>.исчез</code> удаляет только твои сообщения.")
+
+
+def vanish_no_right() -> str:
+    return err("Нет права удалять сообщения: не исчезнет. Выдай его в настройках Telegram Business.")
+
+
+def vanish_failed(who: str) -> str:
+    return warn(f"Не смог удалить исчезающее сообщение · {who}. Удали вручную.")
 
 
 def dice_done(name: str) -> str:
