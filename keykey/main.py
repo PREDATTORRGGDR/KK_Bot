@@ -15,6 +15,7 @@ from keykey.config import get_config
 from keykey.container import Services
 from keykey.db import Database
 from keykey.handlers import business, menu, owner
+from keykey.services.reminders import CHECK_EVERY
 from keykey.services.scheduler import Scheduler
 from keykey.utils import RetryAfterMiddleware, notify_owner, setup_logging
 
@@ -97,6 +98,7 @@ async def main() -> None:
     scheduler = Scheduler(lambda: svc.prefs.zone)
     scheduler.every("mode_watch", 60, mode_watcher(svc))
     scheduler.every("cleanup", 6 * 3600, svc.archive.cleanup)
+    scheduler.every("reminders", CHECK_EVERY, svc.reminders.deliver_due)
 
     heartbeat = config.db_path.parent / "heartbeat"
 

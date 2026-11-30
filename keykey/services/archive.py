@@ -311,6 +311,8 @@ class ArchiveService:
         except Exception:
             logger.exception("Backup of edit %s/%s failed", chat_id, mid)
         row = await self.db.fetchone("SELECT * FROM messages WHERE chat_id = ? AND message_id = ?", (chat_id, mid))
+        if row["via_bot"] if row is not None else message.sender_business_bot is not None:
+            return  # the bot edits its own message («.love»): nothing to report
 
         if row is None:
             await self.save(message, connection_id)

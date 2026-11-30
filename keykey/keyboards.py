@@ -56,7 +56,7 @@ def menu(dnd_on: bool = False) -> InlineKeyboardMarkup:
     B = T.BTN
     return kb(
         [b(B["dnd_on"] if dnd_on else B["dnd"], "dnd")],
-        [b(B["templates"], "tpl")],
+        [b(B["templates"], "tpl"), b(B["reminders"], "rem")],
         [b(B["reply"], "modes"), b(B["contacts"], "contacts")],
         [b(B["unanswered"], "un"), b(B["stats"], "st", "today")],
         [b(B["settings"], "settings"), b(B["help"], "help")],
@@ -70,7 +70,7 @@ def only_back(a: str = "menu", *v: object) -> InlineKeyboardMarkup:
 def help_main() -> InlineKeyboardMarkup:
     B = T.BTN
     return kb(
-        [b(B["guide"], "g")],
+        [b(B["guide"], "g"), b(B["short_guide"], "sg")],
         [b(B["help_media"], "hb", "media"), b(B["help_contacts"], "hb", "contacts")],
         [b(B["help_fun"], "hb", "fun"), b(B["help_modes"], "hb", "modes")],
         [b(B["help_account"], "hb", "account")],
@@ -126,11 +126,22 @@ def dnd_exceptions(items: Sequence[tuple[int, str, bool]]) -> InlineKeyboardMark
               [back("dnd")])
 
 
+def reminders(ids: Sequence[int]) -> InlineKeyboardMarkup:
+    """One delete button per line of the list, same numbers."""
+    buttons = [b(f"🗑 {number}", "rem_d", rid) for number, rid in enumerate(ids, start=1)]
+    return kb(*chunk(buttons, 5), [back("menu")])
+
+
+def short_guide() -> InlineKeyboardMarkup:
+    return kb([b(T.BTN["guide"], "g")], [back("menu")])
+
+
 def guide(page: str) -> InlineKeyboardMarkup:
     B = T.BTN
     keys = list(T.PAGES)
     if page not in keys:
-        return kb(*chunk([b(T.guide_button(k), "g", k) for k in keys], 2), [back("menu")])
+        return kb(*chunk([b(T.guide_button(k), "g", k) for k in keys], 2), [b(T.BTN["short_guide"], "sg")],
+                  [back("menu")])
     i = keys.index(page)
     turn = []
     if i > 0:

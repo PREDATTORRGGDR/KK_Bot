@@ -160,6 +160,25 @@ async def a_guide(cb, svc, v, state):
     await edit(cb, *await S.guide(v[0] if v else ""))
 
 
+@action("sg")
+async def a_short_guide(cb, svc, v, state):
+    await edit(cb, *await S.short_guide())
+
+
+# reminders
+
+@action("rem")
+async def a_reminders(cb, svc, v, state):
+    await state.clear()
+    await edit(cb, *await S.reminders(svc))
+
+
+@action("rem_d")
+async def a_reminder_delete(cb, svc, v, state):
+    await svc.reminders.delete(int(v[0]))
+    await edit(cb, *await S.reminders(svc))
+
+
 # «заготовки»
 
 @action("tpl")

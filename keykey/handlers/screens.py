@@ -7,7 +7,7 @@ from keykey import keyboards as K
 from keykey import texts as T
 from keykey.container import Services
 from keykey.services.unanswered import Waiting
-from keykey.utils import full_name
+from keykey.utils import fmt_ts, full_name
 
 Screen = tuple[str, InlineKeyboardMarkup]
 
@@ -53,6 +53,19 @@ async def dnd_exceptions(svc: Services) -> Screen:
 
 async def guide(page: str = "") -> Screen:
     return T.guide(page), K.guide(page)
+
+
+async def short_guide() -> Screen:
+    return T.short_guide(), K.short_guide()
+
+
+async def reminders(svc: Services) -> Screen:
+    items = await svc.reminders.all()
+    rows = []
+    for r in items:
+        name = (await svc.contacts.get(r.chat_id)).name if r.chat_id else ""
+        rows.append((fmt_ts(r.due_at, svc.prefs.zone), name, r.text or r.quote or ""))
+    return T.reminders_screen(rows), K.reminders([r.id for r in items])
 
 
 async def templates(svc: Services) -> Screen:

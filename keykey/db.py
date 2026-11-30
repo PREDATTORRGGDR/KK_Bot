@@ -220,6 +220,17 @@ MIGRATIONS: list[str] = [
         created_at INTEGER NOT NULL
     );
     """,
+    # v6: «.напомни».
+    """
+    CREATE TABLE reminders (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        chat_id    INTEGER,
+        text       TEXT NOT NULL DEFAULT '',
+        quote      TEXT,
+        due_at     INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    """,
 ]
 
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable, Mapping, Sequence
 
-from keykey.guide_texts import INTRO, PAGES
+from keykey.guide_texts import INTRO, PAGES, SHORT_GUIDE
 from keykey.utils import esc, full_name, truncate
 
 BRAND = "🔑 keykey"
@@ -155,6 +155,7 @@ BTN = {
     "dnd": "🔕 Не беспокоить", "dnd_on": "Не беспокоить: вкл ✅", "dnd_off": "Не беспокоить: выкл ❌",
     "dnd_pass": "🔓 Исключения", "pass": "🔓 Пропускать", "share": "📇 Переслать контакт",
     "guide": "📖 Полный гайд", "guide_index": "📖 Разделы", "guide_prev": "‹ Раздел", "guide_next": "Раздел ›",
+    "reminders": "⏰ Напоминания", "short_guide": "⚡ Всё одним сообщением",
     "templates": "📝 Заготовки", "tpl_add": "➕ Новая заготовка", "tpl_rename": "🔤 Название",
     "tpl_delete": "🗑 Удалить", "tpl_delete_yes": "🗑 Да, удалить",
     "search": "🔎 Поиск", "backups": "💾 Бэкапы",
@@ -241,8 +242,10 @@ HELP_BLOCKS: dict[str, tuple[str, str, list[tuple[str, str]], str]] = {
     "fun": ("🎮", "Фишки", [
         (".спам 5 привет", "N копий текста"),
         (".спам 20 2с привет", "то же с паузой 2 с"),
-        (".стоп", "остановить спам"),
+        (".стоп", "остановить спам или отменить .type"),
         (".печатает 10", "«печатает…» до 60 с"),
+        (".type 10с уже еду", "«печатает…», потом отправит текст (1м = минута)"),
+        (".love люблю тебя", "анимированное сердце"),
         (".исчез 30 секрет", "сообщение исчезнет через 30 с"),
         (".исчез 30", "подписью к фото или ответом на свой стикер, фото"),
         (".кубик", "бросить кубик"),
@@ -258,6 +261,8 @@ HELP_BLOCKS: dict[str, tuple[str, str, list[tuple[str, str]], str]] = {
         ("/dnd on", "не беспокоить (/dnd off)"),
     ], "🔕 Не беспокоить: человек получает твой текст один раз, всё следующее от него удаляется."),
     "account": ("📊", "Учёт", [
+        (".напомни 2ч перезвонить", "напоминание об этом чате (в чате)"),
+        ("/reminders", "список напоминаний"),
         ("/unanswered", "чаты без ответа"),
         ("/stats week", "статистика: today, week, month, all"),
         ("/search договор", "поиск по архиву"),
@@ -665,6 +670,108 @@ def guide(page: str) -> str:
 def guide_button(page: str) -> str:
     icon, title, _ = PAGES[page]
     return f"{icon} {title}"
+
+
+# ───────────────────────── reminders ─────────────────────────
+
+def reminder(who: str, text: str, quoted: str | None) -> str:
+    """The reminder itself. `who` is a ready link, '' for one not tied to a chat."""
+    lines = [head("⏰", "Напоминание")]
+    if who:
+        lines.append(f"Чат: {who}")
+    if text:
+        lines.append(full_quote(text))
+    if quoted:
+        lines.append(f"К сообщению:\n{expandable(esc(quoted))}")
+    return "\n".join(lines)
+
+
+def reminder_set(when: str, name: str | None) -> str:
+    about = f" · {esc(name)}" if name else ""
+    return ok(f"Напомню {when}{about}. Список: /reminders")
+
+
+def reminder_hint() -> str:
+    return err("Формат: <code>.напомни &lt;когда&gt; &lt;что&gt;</code>\n"
+               "Через время: <code>30м</code>, <code>2ч</code>, <code>1д</code>, <code>1ч30м</code>\n"
+               "В час: <code>18:00</code>, <code>завтра 10:00</code>, <code>25.12 10:00</code>\n"
+               "Пример: <code>.напомни 2ч перезвонить</code> (в личке: <code>/remind 2ч позвонить</code>)")
+
+
+def reminders_full(limit: int) -> str:
+    return err(f"Уже ждут {limit} напоминаний, это максимум. Удали лишние: /reminders")
+
+
+def reminders_screen(items: Sequence[tuple[str, str, str]]) -> str:
+    """items: (when, person or '', text)."""
+    lines = [head("⏰", "Напоминания"), "",
+             "В чате с человеком напиши <code>.напомни 2ч перезвонить</code>: напомню тебе в личке.", ""]
+    for number, (when, name, text) in enumerate(items, start=1):
+        about = f" · {clip(name, 30)}" if name else ""
+        body = f": {clip(' '.join(text.split()), 40)}" if text else ""
+        lines.append(f"{number}. <b>{when}</b>{about}{body}")
+    if not items:
+        lines.append("Пока пусто.")
+    return "\n".join(lines)
+
+
+# ───────────────────────── .type / .love ─────────────────────────
+
+def duration_short(seconds: int) -> str:
+    """The same notation the command takes: «5с», «1м», «1м30с»."""
+    minutes, rest = divmod(seconds, 60)
+    return (f"{minutes}м" if minutes else "") + (f"{rest}с" if rest or not minutes else "")
+
+
+def type_hint(longest: int) -> str:
+    return err("Формат: <code>.type [время] текст</code>\n"
+               "Время: <code>5с</code>, <code>1м</code>, <code>1м30с</code> "
+               f"(до {duration_short(longest)}); без него по длине текста\n"
+               "Пример: <code>.type 10с уже еду</code>")
+
+
+def type_busy() -> str:
+    return err("В этом чате уже «печатаю» другое сообщение. Отменить: <code>.стоп</code>")
+
+
+def type_started(seconds: int, name: str) -> str:
+    return ok(f"«Печатаю» {duration_short(seconds)}, потом отправлю · {esc(name)}. Отменить: <code>.стоп</code>")
+
+
+def type_cancelled(name: str, text: str) -> str:
+    return warn(f"Не отправил · {esc(name)}:\n{full_quote(text, 1000)}")
+
+
+def type_stopped(name: str) -> str:
+    return ok(f"Остановил · {esc(name)}")
+
+
+_HEART = ("🤍❤️❤️🤍❤️❤️🤍", "❤️❤️❤️❤️❤️❤️❤️", "❤️❤️❤️❤️❤️❤️❤️", "🤍❤️❤️❤️❤️❤️🤍",
+          "🤍🤍❤️❤️❤️🤍🤍", "🤍🤍🤍❤️🤍🤍🤍")
+
+
+def love_frames(text: str) -> list[str]:
+    """«.love»: the states one message goes through (plain text, no markup)."""
+    art = lambda color: "\n".join(_HEART).replace("❤️", color)
+    frames = ["❤️", art("❤️"), art("🧡"), art("💜"), art("❤️")]
+    if text:
+        frames.append(f"{art('❤️')}\n\n{truncate(text, 1000)}")
+    return frames
+
+
+def love_done(name: str) -> str:
+    return ok(f"Отправляю сердце · {esc(name)}")
+
+
+# ───────────────────────── short guide ─────────────────────────
+
+def short_guide() -> str:
+    """Every command in one message («/short_guide», «.кратко»)."""
+    blocks = [f"{head('⚡', 'Все команды коротко')}"]
+    for title, lines in SHORT_GUIDE:
+        blocks.append(f"<b>{title}</b>\n" + "\n".join(lines))
+    blocks.append("📖 Подробно: <code>.гайд</code> или /guide")
+    return "\n\n".join(blocks)
 
 
 # ───────────────────────── «заготовки» ─────────────────────────

@@ -1,4 +1,4 @@
-"""Module 7: chat tricks — .спам, .печатает, .исчез, .кубик, .монетка."""
+"""Module 7: chat tricks — .спам, .печатает, .type, .love, .исчез, .кубик, .монетка."""
 from __future__ import annotations
 
 import asyncio
@@ -25,6 +25,10 @@ TYPING_MAX = 60
 TYPING_REPEAT = 4
 VANISH_MIN, VANISH_MAX = 3, 3600
 ALBUMS_KEPT = 50
+TYPE_MAX = 600  # «.type 10м» at most
+TYPE_AUTO_MIN, TYPE_AUTO_MAX = 2, 10  # without a time: roughly as long as typing the text takes
+TYPE_CHARS_PER_SECOND = 8
+LOVE_STEP = 1.0  # seconds between the frames of «.love»
 
 
 class FunService:
@@ -36,6 +40,7 @@ class FunService:
         self._tasks: set[asyncio.Task[Any]] = set()
         self._spam: dict[int, asyncio.Task[Any]] = {}
         self._albums: dict[str, int] = {}  # media_group_id -> seconds of an album sent with «.исчез N»
+        self._typed: dict[int, asyncio.Task[Any]] = {}  # chat -> the «.type» message being "typed"
 
     def spawn(self, coro: Coroutine[Any, Any, Any], name: str) -> asyncio.Task[Any]:
         """Background task with a strong reference and error logging."""
@@ -108,20 +113,69 @@ class FunService:
     async def typing(self, conn: ConnectionInfo, chat_id: int, seconds: int) -> None:
         """Show «печатает…» for `seconds` (≤60), refreshing every 4 s, in background."""
         seconds = max(1, min(TYPING_MAX, seconds))
-
-        async def loop() -> None:
-            end = asyncio.get_running_loop().time() + seconds
-            while True:
-                await self.bot.send_chat_action(chat_id, "typing", business_connection_id=conn.id)
-                left = end - asyncio.get_running_loop().time()
-                if left <= TYPING_REPEAT:
-                    if left > 0:
-                        await asyncio.sleep(left)
-                    return
-                await asyncio.sleep(TYPING_REPEAT)
-
         await self.bot.send_chat_action(chat_id, "typing", business_connection_id=conn.id)  # fail fast
-        self.spawn(loop(), "typing")
+        self.spawn(self._keep_typing(conn, chat_id, seconds), "typing")
+
+    async def _keep_typing(self, conn: ConnectionInfo, chat_id: int, seconds: float) -> None:
+        """«печатает…» for `seconds`, refreshed every 4 s."""
+        end = asyncio.get_running_loop().time() + seconds
+        while True:
+            try:
+                await self.bot.send_chat_action(chat_id, "typing", business_connection_id=conn.id)
+            except Exception:  # the indicator is decoration: keep the timing
+                logger.warning("Typing indicator in %s failed", chat_id, exc_info=True)
+            left = end - asyncio.get_running_loop().time()
+            if left <= TYPING_REPEAT:
+                if left > 0:
+                    await asyncio.sleep(left)
+                return
+            await asyncio.sleep(TYPING_REPEAT)
+
+    # ---------- .type (one per chat, cancelled by .стоп) ----------
+
+    def type_seconds(self, text: str) -> float:
+        return min(TYPE_AUTO_MAX, max(TYPE_AUTO_MIN, len(text) / TYPE_CHARS_PER_SECOND))
+
+    def type_running(self, chat_id: int) -> bool:
+        task = self._typed.get(chat_id)
+        return task is not None and not task.done()
+
+    def start_typed(self, conn: ConnectionInfo, chat_id: int, seconds: float, send: Callable[[], Awaitable[None]],
+                    on_cancel: Callable[[], Awaitable[None]]) -> None:
+        """Show «печатает…» for `seconds`, then `send()`; `on_cancel()` if stopped before that."""
+
+        async def run() -> None:
+            try:
+                await self._keep_typing(conn, chat_id, seconds)
+            except asyncio.CancelledError:  # .стоп or a restart of the bot
+                await on_cancel()
+                raise
+            self._typed.pop(chat_id, None)
+            await send()
+
+        self._typed[chat_id] = self.spawn(run(), "type")
+
+    def stop_typed(self, chat_id: int) -> bool:
+        task = self._typed.pop(chat_id, None)
+        if task is None or task.done():
+            return False
+        task.cancel()
+        return True
+
+    # ---------- .love ----------
+
+    async def love(self, conn: ConnectionInfo, chat_id: int, frames: list[str]) -> None:
+        """Send the first frame, then edit that message through the rest in background."""
+        sent = await self._send(conn, chat_id, frames[0])
+        self.spawn(self._animate(conn, chat_id, sent.message_id, frames[1:]), "love")
+
+    async def _animate(self, conn: ConnectionInfo, chat_id: int, message_id: int, frames: list[str]) -> None:
+        for frame in frames:
+            await asyncio.sleep(LOVE_STEP)
+            await self.bot.edit_message_text(text=frame, chat_id=chat_id, message_id=message_id,
+                                             business_connection_id=conn.id, parse_mode=None)
+        await self.db.execute("UPDATE messages SET text = ? WHERE chat_id = ? AND message_id = ?",
+                              (frames[-1], chat_id, message_id))
 
     async def vanish(self, conn: ConnectionInfo, chat_id: int, seconds: int, text: str) -> None:
         """Send text and delete it after `seconds`. Survives restarts via pending_deletes."""

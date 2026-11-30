@@ -12,7 +12,7 @@ from keykey import texts as T
 from keykey.config import Config
 from keykey.container import Services
 from keykey.handlers import screens as S
-from keykey.handlers.inline_commands import add_note, check_template_name, reset_contact, set_tag
+from keykey.handlers.inline_commands import add_note, add_reminder, check_template_name, reset_contact, set_tag
 from keykey.handlers.menu import send_screen, send_unanswered
 from keykey.services.contacts import normalize_tag
 from keykey.services.export import FORMATS
@@ -26,9 +26,9 @@ logger = logging.getLogger("keykey.owner")
 BACK_TO_MENU = K.only_back("menu")
 
 BOT_COMMANDS = [
-    ("menu", "главное меню"), ("help", "шпаргалка"), ("guide", "гайд по всем функциям"),
+    ("menu", "главное меню"), ("help", "шпаргалка"), ("guide", "гайд по всем функциям"), ("short_guide", "все команды одним сообщением"),
     ("status", "подключение и права"),
-    ("dnd", "не беспокоить"), ("contact", "переслать контакт"), ("templates", "заготовки текстов"),
+    ("remind", "напомнить мне"), ("reminders", "мои напоминания"), ("dnd", "не беспокоить"), ("contact", "переслать контакт"), ("templates", "заготовки текстов"),
     ("mode", "режим автоответчика"), ("show_reply", "тексты автоответов"), ("set_reply", "текст автоответа"),
     ("set_cooldown", "период автоответа"), ("schedule", "расписание режимов"),
     ("unanswered", "неотвеченные чаты"), ("set_unanswered", "порог неотвеченных"),
@@ -105,7 +105,24 @@ def get_router(config: Config) -> Router:
             hint = T.send_failed()
         await reply_owner(message, hint)
 
+    # ---------- reminders ----------
+
+    @router.message(Command("remind"))
+    @safe_handler
+    async def cmd_remind(message: Message, command: CommandObject, svc: Services) -> None:
+        await reply_owner(message, await add_reminder(svc, None, command.args or "", message.reply_to_message))
+
+    @router.message(Command("reminders"))
+    @safe_handler
+    async def cmd_reminders(message: Message, svc: Services) -> None:
+        await send_screen(message, await S.reminders(svc))
+
     # ---------- guide ----------
+
+    @router.message(Command("short_guide"))
+    @safe_handler
+    async def cmd_short_guide(message: Message) -> None:
+        await send_screen(message, await S.short_guide())
 
     @router.message(Command("guide"))
     @safe_handler

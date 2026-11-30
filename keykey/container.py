@@ -19,6 +19,7 @@ from keykey.services.export import ExportService
 from keykey.services.fun import FunService
 from keykey.services.modes import ModesService
 from keykey.services.notices import Notifier
+from keykey.services.reminders import RemindersService
 from keykey.services.share import ShareService
 from keykey.services.stats import StatsService
 from keykey.services.templates import TemplatesService
@@ -46,6 +47,7 @@ class Services:
     dnd: DndService
     share: ShareService
     templates: TemplatesService
+    reminders: RemindersService
 
     @classmethod
     def build(cls, config: Config, db: Database, bot: Bot) -> "Services":
@@ -64,6 +66,7 @@ class Services:
             dnd=DndService(db, bot, config, prefs, archive, autoreply),
             share=ShareService(db, bot, config),
             templates=TemplatesService(db, bot, archive),
+            reminders=RemindersService(db, bot, config, archive),
             contacts=contacts,
             fun=FunService(db, bot, archive, connections),
             unanswered=unanswered,

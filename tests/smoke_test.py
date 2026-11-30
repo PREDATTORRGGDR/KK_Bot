@@ -12,6 +12,7 @@ import tempfile
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 work = Path(tempfile.mkdtemp(prefix="keykey_smoke2_"))
@@ -38,9 +39,11 @@ from keykey.container import Services
 from keykey.db import Database
 from keykey.handlers import owner as owner_commands
 from keykey.handlers import screens as S
-from keykey.handlers.inline_commands import ACTIONS, TAG_WORDS
+from keykey.handlers.inline_commands import ACTIONS, TAG_WORDS, parse_type
 from keykey.keyboards import CB
+from keykey.services import fun as funmod
 from keykey.services.db_backup import split_file
+from keykey.services.reminders import parse_when
 from keykey.main import build_dispatcher, db_backup_job, digest_job
 from keykey.utils import RetryAfterMiddleware
 
@@ -736,7 +739,7 @@ async def guide_check(svc, session, feed, press, om):
         assert isinstance(session.calls[n], DeleteBusinessMessages) and session.calls[n].message_ids == [mid]
         out = session.of(SendMessage, n)
         assert [c.chat_id for c in out] == [OWNER] and "Гайд" in out[0].text, out
-        assert len(buttons_of(out[0].reply_markup)) == len(T.PAGES) + 1
+        assert len(buttons_of(out[0].reply_markup)) == len(T.PAGES) + 2
     n = len(session.calls)
     await feed(message=om("/guide"))
     assert "Гайд" in session.of(SendMessage, n)[-1].text
@@ -804,6 +807,176 @@ async def cooldown_check(svc, session, feed, press, om):
     ok("autoreply cooldown: 0 answers every message; a new period applies at once")
 
 
+async def remind_check(svc, session, feed, press, om):
+    """«.напомни», «/remind», delivery and the list."""
+    db = svc.db
+    now = datetime(2026, 3, 10, 15, 0, tzinfo=ZoneInfo("Europe/Kiev"))
+    base = int(now.timestamp())
+    at = lambda *a: int(datetime(*a, tzinfo=now.tzinfo).timestamp())
+    for args, expected in (
+            ("30м чай", (base + 1800, "чай")), ("2ч перезвонить", (base + 7200, "перезвонить")),
+            ("1ч30м", (base + 5400, "")), ("через 2 дня отчёт", (base + 172800, "отчёт")),
+            ("2h call", (base + 7200, "call")), ("18:00 созвон", (at(2026, 3, 10, 18, 0), "созвон")),
+            ("в 9:00 x", (at(2026, 3, 11, 9, 0), "x")), ("завтра 10:00 счёт", (at(2026, 3, 11, 10, 0), "счёт")),
+            ("послезавтра в 8:05", (at(2026, 3, 12, 8, 5), "")), ("25.12 10:00 ёлка", (at(2026, 12, 25, 10, 0), "ёлка")),
+            ("01.02 10:00 год", (at(2027, 2, 1, 10, 0), "год")), ("2 минуса", None), ("перезвонить", None), ("", None),
+            ("25:00 x", None), ("31.02 10:00 x", None), ("сегодня 9:00 x", None), ("0м x", None), ("999д x", None),
+            ("01.01.2020 10:00 x", None), ("18 x", None)):
+        assert parse_when(args, now) == expected, (args, parse_when(args, now), expected)
+    ok("reminder times: minutes/hours/days, clock, tomorrow, dates; bad input rejected")
+
+    await db.execute("DELETE FROM reminders")
+    n = len(session.calls)
+    await feed(business_message=bmsg(96001, OWNER, ".напомни 2ч перезвонить <ему>",
+                                     reply_to_message=bmsg(96000, CLIENT, "скинь <счёт>")))
+    assert isinstance(session.calls[n], DeleteBusinessMessages) and session.calls[n].message_ids == [96001]
+    out = session.of(SendMessage, n)
+    assert [c.chat_id for c in out] == [OWNER] and "Напомню" in out[0].text, out
+    item = (await svc.reminders.all())[0]
+    assert (item.chat_id, item.text, item.quote) == (CLIENT, "перезвонить <ему>", "скинь <счёт>")
+    n = len(session.calls)
+    await svc.reminders.deliver_due()
+    assert len(session.calls) == n, "not due yet"
+    await db.execute("UPDATE reminders SET due_at = due_at - 8000")
+    await svc.reminders.deliver_due()
+    text = session.of(SendMessage, n)[-1].text
+    assert "⏰ <b>Напоминание</b>" in text and "t.me/alex" in text and "перезвонить &lt;ему&gt;" in text, text
+    assert "скинь &lt;счёт&gt;" in text and not await svc.reminders.all()
+
+    n = len(session.calls)
+    await feed(business_message=bmsg(96002, OWNER, ".напомни когда-нибудь"))
+    assert "Формат" in session.of(SendMessage, n)[-1].text and not await svc.reminders.all()
+    await feed(message=om("/remind 20:00 купить хлеб"))
+    assert (await svc.reminders.all())[0].chat_id is None
+    n = len(session.calls)
+    await feed(business_message=bmsg(96003, OWNER, ".напоминания"))
+    listed = session.of(SendMessage, n)[-1]
+    assert listed.chat_id == OWNER and "купить хлеб" in listed.text and "🗑 1" in buttons_of(listed.reply_markup)
+    n = len(session.calls)
+    await feed(message=om("/reminders"))
+    assert "купить хлеб" in session.of(SendMessage, n)[-1].text
+    await press("rem_d", (await svc.reminders.all())[0].id)
+    assert not await svc.reminders.all()
+    for i in range(30):
+        assert await svc.reminders.add(CLIENT, "<&" * 400, None, base + i)
+    n = len(session.calls)
+    await feed(message=om("/remind 1ч ещё"))
+    assert "максимум" in session.of(SendMessage, n)[-1].text
+    text = (await S.reminders(svc))[0]
+    assert len(html.unescape(re.sub(r"<[^>]+>", "", text))) <= 4096
+    await db.execute("DELETE FROM reminders")
+    ok("reminders: chat and DM, quote of the replied message, delivery once, list, delete, limit of 30")
+
+
+async def type_love_check(svc, session, feed, press, om):
+    """«.type» with and without a time, cancelling it, and «.love»."""
+    db = svc.db
+    for args, expected in (
+            ("привет", (None, "привет")), ("5с привет", (5, "привет")), ("1м уже еду", (60, "уже еду")),
+            ("1м30с x", (90, "x")), ("10s hi", (10, "hi")), ("5 минут и буду", (None, "5 минут и буду")),
+            ("5см хватит", (None, "5см хватит")), ("5с", None), ("0с x", None), ("11м x", None), ("", None)):
+        assert parse_type(args) == expected, (args, parse_type(args))
+    ids = iter(range(97000, 98000))
+
+    async def says(text, **kw):
+        n, mid = len(session.calls), next(ids)
+        await feed(business_message=bmsg(mid, OWNER, text, **kw))
+        return n, mid
+
+    to_chat = lambda start: [c for c in session.of(SendMessage, start) if c.chat_id == CLIENT]
+    to_owner = lambda start: [c for c in session.of(SendMessage, start) if c.chat_id == OWNER]
+    funmod.TYPE_AUTO_MIN = funmod.TYPE_AUTO_MAX = 0.2
+
+    await db.execute("DELETE FROM autoreply_log")
+    n, mid = await says(".type уже <еду>", reply_to_message=bmsg(96999, CLIENT, "где ты"))
+    assert isinstance(session.calls[n], DeleteBusinessMessages) and session.calls[n].message_ids == [mid]
+    assert await db.fetchval("SELECT 1 FROM autoreply_log WHERE chat_id = ?", (CLIENT,)), "the owner is talking"
+    await asyncio.sleep(0.6)
+    kinds = [type(c) for c in session.calls[n:]]
+    assert SendChatAction in kinds and kinds.index(SendChatAction) < kinds.index(SendMessage), kinds
+    sent = to_chat(n)
+    assert [c.text for c in sent] == ["уже <еду>"] and sent[0].reply_parameters.message_id == 96999
+    assert sent[0].parse_mode is None and not to_owner(n)
+    row = await db.fetchone("SELECT * FROM messages WHERE chat_id = ? AND text = 'уже <еду>'", (CLIENT,))
+    assert (row["is_outgoing"], row["via_bot"]) == (1, 0), dict(row)
+
+    n, _ = await says(".type 1с секунда")
+    await asyncio.sleep(0.4)
+    assert not to_chat(n), "waits the chosen time"
+    await asyncio.sleep(1.0)
+    assert [c.text for c in to_chat(n)] == ["секунда"]
+
+    n, _ = await says(".type 1м долгое")
+    assert "1м" in to_owner(n)[-1].text and ".стоп" in to_owner(n)[-1].text
+    await asyncio.sleep(0.1)
+    m, _ = await says(".type второе")
+    assert "уже «печатаю»" in to_owner(m)[-1].text
+    m, _ = await says(".стоп")
+    await asyncio.sleep(0.3)
+    texts = [c.text for c in to_owner(m)]
+    assert any("Остановил" in t for t in texts) and any("Не отправил" in t and "долгое" in t for t in texts), texts
+    assert not to_chat(n) and not svc.fun.type_running(CLIENT)
+    n, _ = await says(".type 5с")
+    assert "Формат" in to_owner(n)[-1].text and not to_chat(n)
+    ok(".type: typing then the text (reply kept, counts as the owner's answer), chosen time, busy, .стоп, hint")
+
+    funmod.LOVE_STEP = 0.05
+    await svc.prefs.toggle_notify("edited", True)
+    assert svc.prefs.notify("edited", True)
+    n, mid = await says(".love люблю <тебя>")
+    await asyncio.sleep(1.0)
+    first = to_chat(n)
+    assert [c.text for c in first] == ["❤️"] and first[0].business_connection_id == "bc1"
+    edits = session.of(EditMessageText, n)
+    assert len(edits) == 5 and all(e.business_connection_id == "bc1" and e.chat_id == CLIENT for e in edits)
+    assert edits[-1].text.endswith("люблю <тебя>") and "❤️❤️❤️" in edits[-1].text and edits[-1].parse_mode is None
+    love_id = edits[-1].message_id
+    n = len(session.calls)
+    bot_user = User(id=1, is_bot=True, first_name="bot")
+    await feed(edited_business_message=bmsg(love_id, OWNER, edits[0].text, sender_business_bot=bot_user,
+                                            edit_date=int(NOW.timestamp())))
+    assert not session.of(SendMessage, n), "no «Изменено» for the bot's own animation"
+    await svc.prefs.toggle_notify("edited", True)
+    session.rights = BusinessBotRights(can_delete_outgoing_messages=True, can_delete_all_messages=True)
+    owner = User(id=OWNER, is_bot=False, first_name="Owner")
+    await feed(business_connection=BusinessConnection(id="bc1", user=owner, user_chat_id=OWNER, date=NOW,
+                                                      is_enabled=True, rights=session.rights))
+    for cmd in (".love", ".type x"):
+        n, _ = await says(cmd)
+        assert not to_chat(n) and "Нет права отвечать" in to_owner(n)[-1].text, cmd
+    session.rights = FULL
+    await feed(business_connection=BusinessConnection(id="bc1", user=owner, user_chat_id=OWNER, date=NOW,
+                                                      is_enabled=True, rights=FULL))
+    ok(".love: one message edited into a heart with the text; its edits are silent; needs the reply right")
+
+
+async def short_guide_check(svc, session, feed, press, om):
+    """«/short_guide»: everything in one message."""
+    text = (await S.short_guide())[0]
+    visible = html.unescape(re.sub(r"<[^>]+>", "", text))
+    assert len(visible) <= 4096, len(visible)
+    mentioned = lambda word: re.search(rf"(?<![\w])[./]{word}(?![\w])", visible)
+    groups = {}
+    for word, action in [*ACTIONS.items(), *((w, t) for w, t in TAG_WORDS.items())]:
+        groups.setdefault(action, []).append(word)
+    absent = [words for action, words in groups.items()
+              if not any(mentioned(w) for w in words) and action not in ("note", "tag", "untag", "reset", "guide")]
+    source = Path(owner_commands.__file__).read_text(encoding="utf-8")
+    slash = {w for group in re.findall(r"Command(?:Start)?\(([^)]*)\)", source) for w in re.findall(r'"(\w+)"', group)}
+    slash |= {c for c, _ in owner_commands.BOT_COMMANDS}
+    absent += [w for w in sorted(slash) if not mentioned(w)]
+    assert not absent, f"not in the short guide: {absent}"
+    for cmd in (".кратко", ".short_guide"):
+        n = len(session.calls)
+        await feed(business_message=bmsg(98000 + len(cmd), OWNER, cmd))
+        out = session.of(SendMessage, n)
+        assert [c.chat_id for c in out] == [OWNER] and "Все команды коротко" in out[0].text, (cmd, out)
+    n = len(session.calls)
+    await feed(message=om("/short_guide"))
+    assert "Все команды коротко" in session.of(SendMessage, n)[-1].text
+    ok(f"short guide: one message ({len(visible)} characters) with every command; /short_guide and .кратко")
+
+
 async def migration_check():
     """4) v1 DB with data -> v2 without loss; spam/mute -> quiet."""
     path = work / "old.db"
@@ -819,7 +992,7 @@ async def migration_check():
     await old.close()
     new = Database(path)
     await new.connect()
-    assert await new.fetchval("SELECT MAX(version) FROM schema_version") == 5
+    assert await new.fetchval("SELECT MAX(version) FROM schema_version") == 6
     assert await new.fetchval("SELECT COUNT(*) FROM contact_history") == 2
     assert await new.fetchval("SELECT COUNT(*) FROM messages") == 5
     assert await new.fetchval("SELECT COUNT(*) FROM notes") == 1
@@ -831,9 +1004,9 @@ async def migration_check():
     await new.close()
     again = Database(path)  # re-open: no double migration
     await again.connect()
-    assert await again.fetchval("SELECT COUNT(*) FROM schema_version") == 5
+    assert await again.fetchval("SELECT COUNT(*) FROM schema_version") == 6
     await again.close()
-    ok("4) migration v1->v5 on existing DB: 5 messages, notes kept; spam+mute -> quiet; name history seeded")
+    ok("4) migration v1->v6 on existing DB: 5 messages, notes kept; spam+mute -> quiet; name history seeded")
 
 
 async def main():
@@ -909,7 +1082,7 @@ async def main():
     assert "твой личный менеджер" in texts_sent()[-1]
     await feed(message=om("/menu"))
     assert "Режим" in texts_sent()[-1] and "права ✅" in texts_sent()[-1]
-    assert len([x for row in session.of(SendMessage)[-1].reply_markup.inline_keyboard for x in row]) == 8
+    assert len([x for row in session.of(SendMessage)[-1].reply_markup.inline_keyboard for x in row]) == 9
     await feed(business_message=bmsg(1, CLIENT, "привет"))  # make a contact
     buttons = [("start",), ("connect",), ("menu",), ("help",), ("hb", "media"), ("hb", "contacts"), ("hb", "fun"),
                ("hb", "modes"), ("hb", "account"), ("modes",), ("mode", "sleep"), ("mode", "work"), ("sch",), ("sch_add",),
@@ -922,7 +1095,7 @@ async def main():
                ("un_h", "-1"), ("dbt",), ("dbt",), ("ntf",), ("ntf_t", "edited", 0), ("ntf_t", "edited", 0),
                ("dnd",), ("dnd_t",), ("dnd_t",), ("dnd_x",), ("dnd_p", CLIENT), ("dnd_p", CLIENT),
                ("tpl",), ("tpl_add",), ("tpl",), ("help",), ("g",), ("g", "basics"), ("g", "dnd"), ("g", "faq"),
-               ("g", "nope")]
+               ("g", "nope"), ("sg",), ("rem",), ("rem_d", "999")]
     for btn in buttons:
         calls = await press(*btn)
         edits = [c for c in calls if isinstance(c, EditMessageText)]
@@ -1160,6 +1333,9 @@ async def main():
     await templates_check(svc, session, feed, press, om)
     await guide_check(svc, session, feed, press, om)
     await cooldown_check(svc, session, feed, press, om)
+    await remind_check(svc, session, feed, press, om)
+    await type_love_check(svc, session, feed, press, om)
+    await short_guide_check(svc, session, feed, press, om)
 
     await svc.fun.stop()
     await svc.backup.drain()
