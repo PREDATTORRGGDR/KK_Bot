@@ -807,6 +807,122 @@ async def cooldown_check(svc, session, feed, press, om):
     ok("autoreply cooldown: 0 answers every message; a new period applies at once")
 
 
+async def tree_check(svc, session, feed, press, om):
+    """Autoreply menu: numbered options, submenus of any depth, «0» back, wrong input, owner steps in."""
+    from aiogram.methods import SendPhoto as _SendPhoto
+    from keykey.services.ar_tree import parse_choice, render_menu
+    db, tree = svc.db, svc.tree
+    assert [parse_choice(x) for x in ("2", " 2. ", "3)", "1️⃣", "0", "два", "2 звезды", "", None)] == \
+        [2, 2, 3, 1, 0, None, None, None, None]
+    assert render_menu("Привет", ["a", "b"], can_go_back=True, prompt="Цифру") == \
+        "Привет\n\n1 — a\n2 — b\n0 — назад\n\nЦифру"
+    ok("tree: digits parsed ('2', '2.', '2)', keycap 2); menu text = header, numbered options, «0 — назад», prompt")
+
+    await svc.contacts.reset(CLIENT)
+    for table in ("blacklist", "autoreply_log", "ar_state", "ar_nodes"):
+        await db.execute(f"DELETE FROM {table}")
+    await svc.dnd.set_on(False)
+    await svc.prefs.set_autoreply_on(True)
+    await db.execute("UPDATE mode_schedule SET mode = 'sleep'")
+    await svc.modes.set_mode("sleep")
+    await svc.modes.set_reply_text("sleep", "Я сплю.")
+    await svc.modes.set_reply_enabled("sleep", True)
+    await svc.modes.set_cooldown_hours(24)
+
+    card = await tree.add(None, "за карту", "Условия за карту:")
+    stars = await tree.add(card.id, "за звёзды", "Скинь 50 звёзд")
+    await tree.add(card.id, "за комментарии", "Оставь 3 комментария")
+    reviews = await tree.add(None, "отзывы", "Отзывы тут")
+    await tree.set_media(reviews.id, "photo", "PHOTO_REVIEWS")
+    deep = stars
+    for i in range(3):  # any depth
+        deep = await tree.add(deep.id if i else card.id, f"уровень {i}", f"глубина {i}")
+    assert [n.title for n in await tree.children(None)] == ["за карту", "отзывы"]
+    ids = iter(range(97000, 98000))
+
+    async def client(text):
+        n = len(session.calls)
+        await feed(business_message=bmsg(next(ids), CLIENT, text))
+        return [c for c in session.calls[n:] if getattr(c, "chat_id", None) == CLIENT
+                and isinstance(c, (SendMessage, _SendPhoto))]
+
+    sent = await client("привет")
+    assert len(sent) == 1 and sent[0].text.startswith("Я сплю.") and "1 — за карту\n2 — отзывы" in sent[0].text
+    assert "0 — назад" not in sent[0].text and sent[0].business_connection_id == "bc1"
+    sent = await client("1")
+    assert "Условия за карту:" in sent[0].text and "1 — за звёзды\n2 — за комментарии\n3 — уровень 0" in sent[0].text
+    assert "0 — назад" in sent[0].text
+    sent = await client("2")
+    assert sent[0].text.startswith("Оставь 3 комментария") and "0 — назад" in sent[0].text
+    sent = await client("3")  # still in the «за карту» submenu: the next digit works
+    assert "глубина 0" in sent[0].text and "1 — уровень 1" in sent[0].text
+    sent = await client("1")
+    assert "глубина 1" in sent[0].text and "1 — уровень 2" in sent[0].text
+    sent = await client("1")
+    assert sent[0].text.startswith("глубина 2"), sent[0].text  # the last level is an answer
+    sent = await client("0")
+    assert "глубина 0" in sent[0].text and "1 — уровень 1" in sent[0].text, "0 = one level up"
+    await client("0")
+    sent = await client("0")
+    assert sent[0].text.startswith("Я сплю.") and "1 — за карту" in sent[0].text, "back to the root"
+    sent = await client("2")
+    assert isinstance(sent[0], _SendPhoto) and sent[0].photo == "PHOTO_REVIEWS"
+    assert sent[0].caption.startswith("Отзывы тут") and sent[0].business_connection_id == "bc1"
+    ok("tree: greeting + menu; digit opens a submenu or sends the answer (with photo); depth 4; «0» goes up")
+
+    sent = await client("7")
+    assert "Нет такого варианта" in sent[0].text and "от 1 до 2" in sent[0].text
+    sent = await client("а сколько стоит?")
+    assert "напиши цифру из меню" in sent[0].text
+    assert await client("ну?") == [] and await client("9") == [], "told twice: quiet until a valid digit"
+    sent = await client("1")
+    assert "Условия за карту:" in sent[0].text
+    ok("tree: wrong digit -> «нет такого варианта», text -> hint; at most twice, then quiet; a valid digit resets")
+
+    await db.execute("UPDATE ar_state SET updated_at = updated_at - 3 * 3600")  # menu timeout passed
+    assert await client("1") == [], "after the timeout the cooldown rules again"
+    await db.execute("UPDATE autoreply_log SET last_sent_at = last_sent_at - 90000")
+    sent = await client("1")
+    assert sent[0].text.startswith("Я сплю."), "after the cooldown: the greeting, not option 1"
+    await client("1")
+    await feed(business_message=bmsg(next(ids), OWNER, "я тут, привет"))  # the owner steps in
+    assert await db.fetchval("SELECT COUNT(*) FROM ar_state WHERE chat_id = ?", (CLIENT,)) == 0
+    assert await client("2") == [] and await client("0") == [], "the bot is silent after the owner wrote"
+    ok("tree: menu times out; the owner's message ends the menu and the bot keeps quiet (cooldown)")
+
+    await db.execute("UPDATE autoreply_log SET last_sent_at = last_sent_at - 90000")
+    await client("привет")
+    await tree.delete(card.id)  # the owner removes a branch while a chat is in it
+    assert await db.fetchval("SELECT COUNT(*) FROM ar_nodes") == 1, "the whole branch goes"
+    sent = await client("1")
+    assert sent[0].caption.startswith("Отзывы тут"), "numbers follow the current tree"
+    await svc.prefs.set_ar_menu_modes(["work"])  # no menu in «sleep»
+    await db.execute("DELETE FROM autoreply_log")
+    await db.execute("DELETE FROM ar_state")
+    sent = await client("привет")
+    assert sent[0].text == "Я сплю.", "plain autoreply when the mode has no menu"
+    await svc.prefs.set_ar_menu_modes(["work", "sleep", "busy"])
+    for tag in ("quiet", "ignore"):
+        await db.execute("DELETE FROM autoreply_log")
+        await svc.contacts.reset(CLIENT)
+        await db.execute("INSERT OR IGNORE INTO tags (name) VALUES (?)", (tag,))
+        await db.execute("INSERT INTO contact_tags SELECT ?, id, 0 FROM tags WHERE name = ?", (CLIENT, tag))
+        assert await client("1") == [], tag
+    await svc.contacts.reset(CLIENT)
+    await db.execute("DELETE FROM autoreply_log")
+    await db.execute("INSERT INTO blacklist VALUES (?, 0)", (CLIENT,))
+    assert await client("привет") == [], "blacklist"
+    await db.execute("DELETE FROM blacklist")
+    await svc.modes.set_mode("off")
+    await db.execute("UPDATE mode_schedule SET mode = 'off'")
+    assert await client("привет") == [], "mode off"
+    await svc.modes.set_mode("busy")
+    await db.execute("UPDATE mode_schedule SET mode = 'busy'")
+    for table in ("autoreply_log", "ar_state", "ar_nodes"):
+        await db.execute(f"DELETE FROM {table}")
+    ok("tree: deleting a branch is safe mid-dialog; menu per mode; tags, blacklist and «off» keep it silent")
+
+
 async def remind_check(svc, session, feed, press, om):
     """«.напомни», «/remind», delivery and the list."""
     db = svc.db
@@ -1001,7 +1117,7 @@ async def migration_check():
     await old.close()
     new = Database(path)
     await new.connect()
-    assert await new.fetchval("SELECT MAX(version) FROM schema_version") == 6
+    assert await new.fetchval("SELECT MAX(version) FROM schema_version") == 7
     assert await new.fetchval("SELECT COUNT(*) FROM contact_history") == 2
     assert await new.fetchval("SELECT COUNT(*) FROM messages") == 5
     assert await new.fetchval("SELECT COUNT(*) FROM notes") == 1
@@ -1013,9 +1129,9 @@ async def migration_check():
     await new.close()
     again = Database(path)  # re-open: no double migration
     await again.connect()
-    assert await again.fetchval("SELECT COUNT(*) FROM schema_version") == 6
+    assert await again.fetchval("SELECT COUNT(*) FROM schema_version") == 7
     await again.close()
-    ok("4) migration v1->v6 on existing DB: 5 messages, notes kept; spam+mute -> quiet; name history seeded")
+    ok("4) migration v1->v7 on existing DB: 5 messages, notes kept; spam+mute -> quiet; name history seeded")
 
 
 async def main():
@@ -1342,6 +1458,7 @@ async def main():
     await templates_check(svc, session, feed, press, om)
     await guide_check(svc, session, feed, press, om)
     await cooldown_check(svc, session, feed, press, om)
+    await tree_check(svc, session, feed, press, om)
     await remind_check(svc, session, feed, press, om)
     await type_love_check(svc, session, feed, press, om)
     await short_guide_check(svc, session, feed, press, om)

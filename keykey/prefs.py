@@ -10,6 +10,13 @@ from keykey.db import Database
 _HM_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 _KEY = "pref."
 DND_TEXT = "Я сейчас занят, не беспокой меня. Следующие сообщения будут удаляться."
+# Autoreply menu: texts the owner can change in the Mini App. {n} = how many options there are.
+AR_TEXTS = {
+    "ar_prompt": "Напиши цифру нужного варианта.",
+    "ar_invalid": "Нет такого варианта. Напиши цифру от 1 до {n} (0 — назад).",
+    "ar_nondigit": "Чтобы получить ответ сразу, напиши цифру из меню. Или просто напиши, я отвечу, когда освобожусь.",
+    "ar_leaf_hint": "Другая цифра — другой вариант, 0 — назад.",
+}
 
 
 def parse_hm(value: str) -> str | None:
@@ -116,7 +123,31 @@ class Prefs:
     def dnd_text(self) -> str:
         return self._v.get("dnd_text", DND_TEXT)
 
+    @property
+    def ar_menu_modes(self) -> list[str]:
+        """Modes in which the autoreply comes with the numbered menu."""
+        return [m for m in self._v.get("ar_menu_modes", "work,sleep,busy").split(",") if m]
+
+    @property
+    def ar_timeout_min(self) -> int:
+        """How long a chat stays in the menu after its last choice."""
+        return int(self._v.get("ar_timeout_min", "120"))
+
+    def ar_text(self, key: str) -> str:
+        return self._v.get(key, AR_TEXTS[key])
+
     # ---------- setters ----------
+
+    async def set_ar_menu_modes(self, modes: list[str]) -> None:
+        await self._set("ar_menu_modes", ",".join(modes))
+
+    async def set_ar_timeout_min(self, minutes: int) -> None:
+        await self._set("ar_timeout_min", str(minutes))
+
+    async def set_ar_text(self, key: str, value: str) -> None:
+        if key not in AR_TEXTS:
+            raise KeyError(key)
+        await self._set(key, value)
 
     async def set_dnd_on(self, on: bool) -> None:
         """Use DndService.set_on: switching the mode also resets who was told."""

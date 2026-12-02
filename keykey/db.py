@@ -231,6 +231,26 @@ MIGRATIONS: list[str] = [
         created_at INTEGER NOT NULL
     );
     """,
+    # v7: autoreply menu tree (numbered options, any depth) and where each chat is in it.
+    """
+    CREATE TABLE ar_nodes (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        parent_id     INTEGER REFERENCES ar_nodes(id) ON DELETE CASCADE,
+        position      INTEGER NOT NULL DEFAULT 0,
+        title         TEXT NOT NULL,
+        text          TEXT NOT NULL DEFAULT '',
+        media_kind    TEXT,
+        media_file_id TEXT,
+        created_at    INTEGER NOT NULL
+    );
+    CREATE INDEX idx_ar_nodes_parent ON ar_nodes(parent_id, position);
+    CREATE TABLE ar_state (
+        chat_id    INTEGER PRIMARY KEY,
+        node_id    INTEGER,
+        misses     INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+    );
+    """,
 ]
 
 

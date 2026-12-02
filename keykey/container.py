@@ -8,6 +8,7 @@ from aiogram import Bot
 from keykey.config import Config
 from keykey.db import Database
 from keykey.prefs import Prefs
+from keykey.services.ar_tree import TreeService
 from keykey.services.archive import ArchiveService
 from keykey.services.autoreply import AutoReplyService
 from keykey.services.backup import BackupService
@@ -48,6 +49,7 @@ class Services:
     share: ShareService
     templates: TemplatesService
     reminders: RemindersService
+    tree: TreeService
 
     @classmethod
     def build(cls, config: Config, db: Database, bot: Bot) -> "Services":
@@ -59,10 +61,11 @@ class Services:
         archive = ArchiveService(db, bot, config, prefs, backup, notices)
         contacts = ContactsService(db, prefs)
         unanswered = UnansweredService(db, prefs)
-        autoreply = AutoReplyService(db, bot, config, modes, prefs, archive)
+        tree = TreeService(db)
+        autoreply = AutoReplyService(db, bot, config, modes, prefs, archive, tree)
         return cls(
             config=config, db=db, bot=bot, prefs=prefs, modes=modes, connections=connections, archive=archive,
-            autoreply=autoreply,
+            autoreply=autoreply, tree=tree,
             dnd=DndService(db, bot, config, prefs, archive, autoreply),
             share=ShareService(db, bot, config),
             templates=TemplatesService(db, bot, archive),
