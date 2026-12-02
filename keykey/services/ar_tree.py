@@ -46,10 +46,10 @@ def parse_choice(text: str | None) -> int | None:
 
 
 def render_menu(header: str, options: list[str], *, can_go_back: bool, prompt: str) -> str:
-    """Header, numbered options, «0 — назад» below a submenu, then the prompt."""
-    lines = [f"{i} — {title}" for i, title in enumerate(options, start=1)]
+    """Header, numbered options, «0 - назад» below a submenu, then the prompt."""
+    lines = [f"{i} - {title}" for i, title in enumerate(options, start=1)]
     if can_go_back:
-        lines.append("0 — назад")
+        lines.append("0 - назад")
     parts = [header.strip(), "\n".join(lines), prompt.strip()]
     return "\n\n".join(p for p in parts if p)
 

@@ -760,8 +760,8 @@ async def tree_check(svc, session, feed, press, om):
     assert [parse_choice(x) for x in ("2", " 2. ", "3)", "1️⃣", "0", "два", "2 звезды", "", None)] == \
         [2, 2, 3, 1, 0, None, None, None, None]
     assert render_menu("Привет", ["a", "b"], can_go_back=True, prompt="Цифру") == \
-        "Привет\n\n1 — a\n2 — b\n0 — назад\n\nЦифру"
-    ok("tree: digits parsed ('2', '2.', '2)', keycap 2); menu text = header, numbered options, «0 — назад», prompt")
+        "Привет\n\n1 - a\n2 - b\n0 - назад\n\nЦифру"
+    ok("tree: digits parsed ('2', '2.', '2)', keycap 2); menu text = header, numbered options, «0 - назад», prompt")
 
     await svc.contacts.reset(CLIENT)
     for table in ("blacklist", "autoreply_log", "ar_state", "ar_nodes"):
@@ -792,24 +792,24 @@ async def tree_check(svc, session, feed, press, om):
                 and isinstance(c, (SendMessage, _SendPhoto))]
 
     sent = await client("привет")
-    assert len(sent) == 1 and sent[0].text.startswith("Я сплю.") and "1 — за карту\n2 — отзывы" in sent[0].text
-    assert "0 — назад" not in sent[0].text and sent[0].business_connection_id == "bc1"
+    assert len(sent) == 1 and sent[0].text.startswith("Я сплю.") and "1 - за карту\n2 - отзывы" in sent[0].text
+    assert "0 - назад" not in sent[0].text and sent[0].business_connection_id == "bc1"
     sent = await client("1")
-    assert "Условия за карту:" in sent[0].text and "1 — за звёзды\n2 — за комментарии\n3 — уровень 0" in sent[0].text
-    assert "0 — назад" in sent[0].text
+    assert "Условия за карту:" in sent[0].text and "1 - за звёзды\n2 - за комментарии\n3 - уровень 0" in sent[0].text
+    assert "0 - назад" in sent[0].text
     sent = await client("2")
-    assert sent[0].text.startswith("Оставь 3 комментария") and "0 — назад" in sent[0].text
+    assert sent[0].text.startswith("Оставь 3 комментария") and "0 - назад" in sent[0].text
     sent = await client("3")  # still in the «за карту» submenu: the next digit works
-    assert "глубина 0" in sent[0].text and "1 — уровень 1" in sent[0].text
+    assert "глубина 0" in sent[0].text and "1 - уровень 1" in sent[0].text
     sent = await client("1")
-    assert "глубина 1" in sent[0].text and "1 — уровень 2" in sent[0].text
+    assert "глубина 1" in sent[0].text and "1 - уровень 2" in sent[0].text
     sent = await client("1")
     assert sent[0].text.startswith("глубина 2"), sent[0].text  # the last level is an answer
     sent = await client("0")
-    assert "глубина 0" in sent[0].text and "1 — уровень 1" in sent[0].text, "0 = one level up"
+    assert "глубина 0" in sent[0].text and "1 - уровень 1" in sent[0].text, "0 = one level up"
     await client("0")
     sent = await client("0")
-    assert sent[0].text.startswith("Я сплю.") and "1 — за карту" in sent[0].text, "back to the root"
+    assert sent[0].text.startswith("Я сплю.") and "1 - за карту" in sent[0].text, "back to the root"
     sent = await client("2")
     assert isinstance(sent[0], _SendPhoto) and sent[0].photo == "PHOTO_REVIEWS"
     assert sent[0].caption.startswith("Отзывы тут") and sent[0].business_connection_id == "bc1"
@@ -953,9 +953,9 @@ async def web_check(svc, session, feed, press, om):
     assert [n["title"] for n in tree] == ["отзывы", "за карту"] and tree[1]["children"][0]["title"] == "за звёзды ⭐"
     await svc.modes.set_reply_text("work", "Привет!")
     root = (await call(svc, "tree_preview", mode="work"))["text"]
-    assert root == "Привет!\n\n1 — отзывы\n2 — за карту\n\n" + svc.prefs.ar_text("ar_prompt"), root
+    assert root == "Привет!\n\n1 - отзывы\n2 - за карту\n\n" + svc.prefs.ar_text("ar_prompt"), root
     sub = (await call(svc, "tree_preview", node_id=card["id"]))["text"]
-    assert sub.startswith("Условия за карту:") and "1 — за звёзды ⭐\n0 — назад" in sub
+    assert sub.startswith("Условия за карту:") and "1 - за звёзды ⭐\n0 - назад" in sub
     leaf = (await call(svc, "tree_preview", node_id=stars["id"]))["text"]
     assert leaf.startswith("Скинь 50 звёзд")
     assert (await call(svc, "menu_settings", modes=["sleep", "off", "x"], timeout_min=45,
