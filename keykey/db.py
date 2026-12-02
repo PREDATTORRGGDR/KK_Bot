@@ -251,6 +251,13 @@ MIGRATIONS: list[str] = [
         updated_at INTEGER NOT NULL
     );
     """,
+    # v8: «Отметить все» in «ждут ответа»: the chat stays off the list until a newer incoming message.
+    """
+    CREATE TABLE unanswered_seen (
+        chat_id INTEGER PRIMARY KEY,
+        last_id INTEGER NOT NULL
+    );
+    """,
 ]
 
 

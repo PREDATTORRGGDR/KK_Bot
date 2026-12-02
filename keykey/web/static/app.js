@@ -189,7 +189,12 @@ function screenHome() {
         h("p", { class: "lede" }, `Выдай в настройках Telegram Business: ${missing.join(", ")}. Без них часть функций молчит.`));
     }
   }
-  out.push(h("h2", {}, S.unanswered.length ? `Ждут ответа: ${S.unanswered.length}` : "Ждут ответа"));
+  out.push(h("div", { class: "head-row" },
+    h("h2", {}, S.unanswered.length ? `Ждут ответа: ${S.unanswered.length}` : "Ждут ответа"),
+    S.unanswered.length ? btn("Отметить все", async () => {
+      const r = await act("unanswered_dismiss", {});
+      if (r) toast(`Убрано из списка: ${r.count}. Напишут снова — вернутся`);
+    }, "small") : null));
   if (!S.unanswered.length) {
     out.push(h("div", { class: "group" }, h("p", { class: "empty" },
       `Все отвечены. Сюда попадает чат, если человек ждёт дольше ${S.unanswered_hours} ч.`)));
@@ -841,20 +846,110 @@ function render() {
   if (tg && tg.BackButton) { if (TOP.includes(name)) tg.BackButton.hide(); else tg.BackButton.show(); }
 }
 
-window.addEventListener("hashchange", render);
+window.addEventListener("hashchange", () => { render(); slideIn(); });
+
+/* ───────── navigation: back target, swipes, a short slide that shows which way you went ───────── */
+function backTarget() {
+  const { name, arg } = route();
+  const found = name === "node" && findNode(Number(arg));
+  if (found && found.path.length) return `node/${found.path[found.path.length - 1].id}`;
+  if (name === "guide" && arg) return "guide";
+  return PARENT[name] || "home";
+}
+
+let pendingSlide = null;
+function go(hash, direction) {
+  pendingSlide = direction;  // "back" | "left" | "right"
+  location.hash = hash;
+}
+function slideIn() {
+  const dir = pendingSlide;
+  pendingSlide = null;
+  view.style.transition = "none";
+  view.style.transform = "";
+  view.style.opacity = "";
+  if (!dir || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  view.classList.remove("in-back", "in-left", "in-right");
+  void view.offsetWidth;  // restart the animation
+  view.classList.add(dir === "back" ? "in-back" : dir === "left" ? "in-left" : "in-right");
+}
+
+(function swipes() {
+  const EDGE_FREE = 24;  // px from the screen edge where the system gesture lives
+  let x0 = 0, y0 = 0, t0 = 0, dx = 0, mode = null;  // mode: null (deciding) | "x" | "off"
+  const top = () => TOP.includes(route().name);
+  const blocked = (el) => el.closest("input, textarea, select, .chips, .segmented, .bars, [data-noswipe]");
+
+  view.addEventListener("touchstart", (e) => {
+    if (e.touches.length !== 1 || blocked(e.target)) { mode = "off"; return; }
+    const t = e.touches[0];
+    x0 = t.clientX; y0 = t.clientY; t0 = Date.now(); dx = 0;
+    mode = x0 < EDGE_FREE || x0 > window.innerWidth - EDGE_FREE ? "off" : null;
+  }, { passive: true });
+
+  view.addEventListener("touchmove", (e) => {
+    if (mode === "off") return;
+    const t = e.touches[0];
+    const mx = t.clientX - x0, my = t.clientY - y0;
+    if (mode === null) {
+      if (Math.abs(my) > 10 && Math.abs(my) > Math.abs(mx)) { mode = "off"; return; }  // a scroll
+      if (Math.abs(mx) > 14 && Math.abs(mx) > Math.abs(my) * 1.6) mode = "x"; else return;
+    }
+    dx = mx;
+    const tabs = top();
+    const i = TOP.indexOf(route().name);
+    const can = tabs ? (dx < 0 ? i < TOP.length - 1 : i > 0) : dx > 0;
+    const shown = can ? dx * 0.85 : dx * 0.15;  // resistance where there is nowhere to go
+    view.style.transition = "none";
+    view.style.transform = `translateX(${shown}px)`;
+    view.style.opacity = String(1 - Math.min(Math.abs(shown) / window.innerWidth, 0.6) * 0.5);
+  }, { passive: true });
+
+  const finish = () => {
+    if (mode !== "x") { mode = null; return; }
+    mode = null;
+    const fast = Math.abs(dx) / Math.max(Date.now() - t0, 1) > 0.45;
+    const far = Math.abs(dx) > window.innerWidth * 0.28;
+    const tabs = top();
+    const i = TOP.indexOf(route().name);
+    let target = null, dir = null;
+    if (far || fast) {
+      if (tabs && dx < 0 && i < TOP.length - 1) { target = TOP[i + 1]; dir = "left"; }
+      else if (tabs && dx > 0 && i > 0) { target = TOP[i - 1]; dir = "right"; }
+      else if (!tabs && dx > 0) { target = backTarget(); dir = "back"; }
+    }
+    if (!target) {  // snap back
+      view.style.transition = "transform .22s var(--ease), opacity .22s var(--ease)";
+      view.style.transform = "";
+      view.style.opacity = "";
+      return;
+    }
+    haptic_light();
+    go(target, dir);
+  };
+  view.addEventListener("touchend", finish, { passive: true });
+  view.addEventListener("touchcancel", finish, { passive: true });
+})();
+
+function haptic_light() {
+  try { tg && tg.HapticFeedback.impactOccurred("light"); } catch { /* old clients */ }
+}
+
+for (const a of document.querySelectorAll(".tabs a")) {
+  a.addEventListener("click", (e) => {
+    const from = TOP.indexOf(route().name), to = TOP.indexOf(a.dataset.tab);
+    if (from === to || from < 0) return;
+    e.preventDefault();
+    go(a.dataset.tab, to > from ? "left" : "right");
+  });
+}
 
 async function boot() {
   if (tg) {
     tg.ready();
     tg.expand();
     try { tg.setHeaderColor("#0F1014"); tg.setBackgroundColor("#0F1014"); tg.setBottomBarColor && tg.setBottomBarColor("#0F1014"); } catch { /* old clients */ }
-    tg.BackButton.onClick(() => {
-      const { name } = route();
-      const found = name === "node" && findNode(Number(route().arg));
-      const { arg } = route();
-      location.hash = found && found.path.length ? `node/${found.path[found.path.length - 1].id}`
-        : name === "guide" && arg ? "guide" : (PARENT[name] || "home");
-    });
+    tg.BackButton.onClick(() => go(backTarget(), "back"));
   }
   view.replaceChildren(...skeleton(4));
   try { await refresh(); } catch (e) { fail(e); }

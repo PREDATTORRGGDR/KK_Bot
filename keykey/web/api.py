@@ -516,6 +516,16 @@ async def a_setting(svc: Services, body: dict) -> dict:
     return {}
 
 
+@action("unanswered_dismiss")
+async def a_unanswered_dismiss(svc: Services, body: dict) -> dict:
+    """«Отметить все» (no ids) or one chat: off the list until the person writes again."""
+    ids = body.get("ids")
+    if ids is not None and not (isinstance(ids, list) and all(isinstance(i, int) for i in ids)):
+        raise Fail("Не хватает данных, обнови приложение")
+    n = await svc.unanswered.dismiss(ids)
+    return {"count": n}
+
+
 @action("unanswered_hours")
 async def a_unanswered_hours(svc: Services, body: dict) -> dict:
     try:

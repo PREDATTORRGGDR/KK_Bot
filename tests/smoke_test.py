@@ -1054,6 +1054,16 @@ async def unanswered_gift_check(svc, session, feed, press, om):
     assert [w.chat_id for w in await listed()] == [CLIENT], "a real message among them"
     ok("ждут ответа: stickers and emoji only -> not waiting; a real message -> waiting; switch")
 
+    r = await call(svc, "unanswered_dismiss")
+    assert r["ok"] and r["count"] == 1 and await listed() == [], "«Отметить все»"
+    assert (await webapi.build_state(svc))["unanswered"] == []
+    await says(CLIENT, "ну так что?")
+    await later()
+    assert [w.chat_id for w in await listed()] == [CLIENT], "a new message brings the chat back"
+    assert not (await call(svc, "unanswered_dismiss", ids=["x"]))["ok"]
+    assert (await call(svc, "unanswered_dismiss", ids=[CLIENT]))["count"] == 1 and await listed() == []
+    ok("ждут ответа: «Отметить все» and one chat; back when the person writes again")
+
     await says(OWNER, "ответил")
     sticker = Sticker(file_id="G", file_unique_id="g", type="regular", width=1, height=1, is_animated=False,
                       is_video=False, emoji="🧸")
@@ -1247,7 +1257,7 @@ async def migration_check():
     await old.close()
     new = Database(path)
     await new.connect()
-    assert await new.fetchval("SELECT MAX(version) FROM schema_version") == 7
+    assert await new.fetchval("SELECT MAX(version) FROM schema_version") == 8
     assert await new.fetchval("SELECT COUNT(*) FROM contact_history") == 2
     assert await new.fetchval("SELECT COUNT(*) FROM messages") == 5
     assert await new.fetchval("SELECT COUNT(*) FROM notes") == 1
@@ -1259,9 +1269,9 @@ async def migration_check():
     await new.close()
     again = Database(path)  # re-open: no double migration
     await again.connect()
-    assert await again.fetchval("SELECT COUNT(*) FROM schema_version") == 7
+    assert await again.fetchval("SELECT COUNT(*) FROM schema_version") == 8
     await again.close()
-    ok("4) migration v1->v7 on existing DB: 5 messages, notes kept; spam+mute -> quiet; name history seeded")
+    ok("4) migration v1->v8 on existing DB: 5 messages, notes kept; spam+mute -> quiet; name history seeded")
 
 
 async def main():

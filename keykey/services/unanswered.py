@@ -68,8 +68,25 @@ class UnansweredService:
                                   now - r["date"], r["text"], r["msg_type"]))
         return result
 
+    async def _last_incoming_id(self, chat_id: int) -> int:
+        return int(await self.db.fetchval(
+            "SELECT MAX(id) FROM messages WHERE chat_id = ? AND is_outgoing = 0", (chat_id,), 0))
+
+    async def dismiss(self, chat_ids: list[int] | None = None) -> int:
+        """«Отметить все»: these chats (all waiting ones by default) leave the list until the person writes again."""
+        ids = [w.chat_id for w in await self.list()] if chat_ids is None else chat_ids
+        for chat_id in ids:
+            await self.db.execute(
+                "INSERT INTO unanswered_seen (chat_id, last_id) VALUES (?, ?) "
+                "ON CONFLICT(chat_id) DO UPDATE SET last_id = excluded.last_id",
+                (chat_id, await self._last_incoming_id(chat_id)))
+        return len(ids)
+
     async def _waits(self, chat_id: int, last_in: int) -> bool:
         """Does this chat really wait for the owner (see the two switches in the app's settings)?"""
+        seen = await self.db.fetchval("SELECT last_id FROM unanswered_seen WHERE chat_id = ?", (chat_id,))
+        if seen is not None and int(seen) >= await self._last_incoming_id(chat_id):
+            return False  # marked as answered and nothing new since
         if self.prefs.autoreply_answers:
             answered = await self.db.fetchval(
                 f"SELECT MAX(created_at) FROM events WHERE chat_id = ? AND kind IN ({','.join('?' * len(ANSWER_EVENTS))})",
