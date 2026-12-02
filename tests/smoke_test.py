@@ -815,6 +815,9 @@ async def tree_check(svc, session, feed, press, om):
     assert sent[0].caption.startswith("Отзывы тут") and sent[0].business_connection_id == "bc1"
     ok("tree: greeting + menu; digit opens a submenu or sends the answer (with photo); depth 4; «0» goes up")
 
+    assert await client("@friend") == [], "after an answer, text is for the owner (a username, a question)"
+    sent = await client("0")
+    assert sent[0].text.startswith("Я сплю."), "a digit still works after the answer"
     sent = await client("7")
     assert "Нет такого варианта" in sent[0].text and "от 1 до 2" in sent[0].text
     sent = await client("а сколько стоит?")
@@ -822,7 +825,7 @@ async def tree_check(svc, session, feed, press, om):
     assert await client("ну?") == [] and await client("9") == [], "told twice: quiet until a valid digit"
     sent = await client("1")
     assert "Условия за карту:" in sent[0].text
-    ok("tree: wrong digit -> «нет такого варианта», text -> hint; at most twice, then quiet; a valid digit resets")
+    ok("tree: wrong digit -> «нет такого варианта», text -> hint; at most twice, then quiet; silent after an answer")
 
     await db.execute("UPDATE ar_state SET updated_at = updated_at - 3 * 3600")  # menu timeout passed
     assert await client("1") == [], "after the timeout the cooldown rules again"

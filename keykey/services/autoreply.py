@@ -22,6 +22,8 @@ from keykey.utils import now_ts
 
 logger = logging.getLogger("keykey.autoreply")
 
+MAX_HINTS = 2  # «нет такого варианта» / «напиши цифру» at most this many times in a row
+
 
 class AutoReplyService:
     """Decides whether to answer and sends the reply through the business connection."""
@@ -139,8 +141,8 @@ class AutoReplyService:
         choice = parse_choice(message.text)
 
         if choice is None or choice > len(options):
-            if misses >= 2:
-                return True  # told twice already: quiet until a valid digit
+            if misses >= MAX_HINTS:
+                return True  # told twice already, or an answer was just sent: quiet until a valid digit
             key = "ar_nondigit" if choice is None else "ar_invalid"
             await self._set_state(chat_id, node_id, misses + 1)
             await self._send(chat_id, conn, self.prefs.ar_text(key).replace("{n}", str(len(options))))
@@ -156,8 +158,8 @@ class AutoReplyService:
         if await self.tree.children(picked.id):  # a submenu
             await self._set_state(chat_id, picked.id)
             await self._send(chat_id, conn, await self._menu_text(greeting, picked))
-        else:  # an answer: stay in this menu so another digit works too
-            await self._set_state(chat_id, node_id)
+        else:  # an answer: stay in this menu so another digit works too, but text after it is for the owner
+            await self._set_state(chat_id, node_id, misses=MAX_HINTS)  # e.g. the username the answer asked for
             await self._send_answer(chat_id, conn, picked)
         await self.db.log_event("ar_choice", chat_id, now_ts())
         logger.info("Autoreply menu: %s picked option %s", chat_id, picked.id)
