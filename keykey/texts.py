@@ -1392,3 +1392,40 @@ def toast_backup_off() -> str:
 
 def toast_backup_building() -> str:
     return "📦 Собираю zip…"
+
+
+# ───────────────────────── Mini App ─────────────────────────
+
+BTN["app"] = "📱 Открыть keykey"
+
+
+def app_home(connected: bool) -> str:
+    text = (
+        f"{BRAND.split()[0]} <b>keykey</b>: твой личный менеджер\n\n"
+        "Все настройки теперь в приложении: автоответ и его меню, режимы, «не беспокоить», "
+        "заготовки, напоминания, контакты. Здесь я присылаю только уведомления."
+    )
+    if not connected:
+        text += "\n\n⚠️ <b>Бизнес-аккаунт ещё не подключён</b>\n" + CONNECT_STEPS
+    return text
+
+
+def app_not_configured() -> str:
+    return warn("Адрес приложения не задан: нужна переменная WEBAPP_URL в .env")
+
+
+def in_app(what: str) -> str:
+    return f"{what} теперь в приложении 👇"
+
+
+def tree_media_ask(title: str) -> str:
+    return (f"{head('🖼', 'Медиа для варианта')}\n«{esc(title)}»\n\n"
+            "Пришли сюда фото, видео, GIF, файл, голосовое или стикер. Жду 10 минут.")
+
+
+def tree_media_saved(title: str, kind: str) -> str:
+    return ok(f"{MEDIA_TITLE.get(kind, kind).capitalize()} прикреплено к варианту «{esc(title)}»")
+
+
+def tree_media_late() -> str:
+    return warn("Вариант не ждёт медиа: открой его в приложении и нажми «Прикрепить медиа»")

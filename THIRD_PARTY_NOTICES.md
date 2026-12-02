@@ -32,3 +32,8 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Onest (font)
+
+`keykey/web/static/fonts/onest-*.woff2`: Onest by Dmitri Voloshin, from Google Fonts.
+Licensed under the SIL Open Font License 1.1: https://openfontlicense.org

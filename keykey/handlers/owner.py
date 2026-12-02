@@ -5,7 +5,8 @@ import logging
 
 from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandObject
-from aiogram.types import BotCommand, BotCommandScopeChat, BufferedInputFile, Message
+from aiogram.types import (BotCommand, BotCommandScopeChat, BufferedInputFile, MenuButtonWebApp, Message,
+                           WebAppInfo)
 
 from keykey import keyboards as K
 from keykey import texts as T
@@ -23,18 +24,12 @@ from keykey.utils import fmt_ts, now_ts, reply_owner, safe_handler
 
 logger = logging.getLogger("keykey.owner")
 
-BACK_TO_MENU = K.only_back("menu")
 
+# Only these show in the «/» list: everything else is set up in the Mini App.
+# The older commands (/mode, /block, /stats …) still work for those who remember them.
 BOT_COMMANDS = [
-    ("menu", "главное меню"), ("help", "шпаргалка"), ("guide", "гайд по всем функциям"), ("short_guide", "все команды одним сообщением"),
-    ("status", "подключение и права"),
-    ("remind", "напомнить мне"), ("reminders", "мои напоминания"), ("dnd", "не беспокоить"), ("contact", "переслать контакт"), ("templates", "заготовки текстов"),
-    ("mode", "режим автоответчика"), ("show_reply", "тексты автоответов"), ("set_reply", "текст автоответа"),
-    ("set_cooldown", "период автоответа"), ("schedule", "расписание режимов"),
-    ("unanswered", "неотвеченные чаты"), ("set_unanswered", "порог неотвеченных"),
-    ("stats", "статистика"), ("search", "поиск по архиву"), ("export", "экспорт чата"),
-    ("backup", "бэкапы чатов"), ("db_backup", "копия базы сейчас"), ("info", "всё о контакте"),
-    ("card", "карточка контакта"), ("mute", "мут контакта"), ("block", "в чёрный список"),
+    ("app", "открыть keykey"), ("guide", "гайд по всем функциям"), ("short_guide", "все команды одним сообщением"),
+    ("remind", "напомнить мне"), ("status", "подключение и права"),
 ]
 
 # DM versions of tag commands: /mute @user, /unmute 123 … generated from the registry (latin words).
@@ -51,6 +46,12 @@ async def set_owner_commands(bot: Bot, config: Config) -> None:
                                   scope=BotCommandScopeChat(chat_id=config.owner_id))
     except Exception:
         logger.exception("set_my_commands failed")
+    if config.webapp_url:  # the «keykey» button next to the input field opens the Mini App
+        try:
+            await bot.set_chat_menu_button(chat_id=config.owner_id, menu_button=MenuButtonWebApp(
+                text="keykey", web_app=WebAppInfo(url=config.webapp_url.rstrip("/") + "/")))
+        except Exception:
+            logger.exception("set_chat_menu_button failed")
 
 
 def get_router(config: Config) -> Router:
@@ -73,7 +74,7 @@ def get_router(config: Config) -> Router:
         chats = await svc.db.fetchval("SELECT COUNT(DISTINCT chat_id) FROM messages", default=0)
         last = fmt_ts(await svc.db.fetchval("SELECT MAX(date) FROM messages"), svc.prefs.zone)
         await reply_owner(message, T.status(conns, mode, source == "schedule", await svc.modes.cooldown_hours(),
-                                            total, chats, last), reply_markup=BACK_TO_MENU)
+                                            total, chats, last), reply_markup=K.app())
 
     # ---------- «не беспокоить» / share a contact ----------
 
@@ -171,7 +172,7 @@ def get_router(config: Config) -> Router:
         if not arg:
             mode, source = await svc.modes.effective_mode()
             await reply_owner(message, T.mode_now(mode, source == "schedule", await svc.modes.manual_mode()),
-                              reply_markup=BACK_TO_MENU)
+                              reply_markup=K.app())
             return
         if arg not in MODES:
             await reply_owner(message, T.mode_unknown())
@@ -273,7 +274,7 @@ def get_router(config: Config) -> Router:
             "LEFT JOIN contacts c ON c.user_id = b.user_id ORDER BY b.created_at DESC")
         await reply_owner(message, T.blacklist(
             [T.person(r["first_name"], r["last_name"], r["username"], r["user_id"]) for r in rows]),
-            reply_markup=BACK_TO_MENU)
+            reply_markup=K.app())
 
     # ---------- contacts (DM versions of chat commands) ----------
 
@@ -376,7 +377,7 @@ def get_router(config: Config) -> Router:
         rows = await svc.export.search(query)
         await reply_owner(message, T.search(query, [
             (T.person(r["first_name"], r["last_name"], r["username"]), fmt_ts(r["date"], tz), r["text"] or "",
-             bool(r["deleted_at"])) for r in rows]), reply_markup=BACK_TO_MENU)
+             bool(r["deleted_at"])) for r in rows]), reply_markup=K.app())
 
     # ---------- export / backup ----------
 
@@ -385,7 +386,7 @@ def get_router(config: Config) -> Router:
     async def cmd_export(message: Message, command: CommandObject, svc: Services) -> None:
         args = (command.args or "").split()
         if not args:
-            await send_screen(message, await S.export_pick(svc))
+            await reply_owner(message, T.export_bad(), reply_markup=K.app("contacts"))
             return
         uid = await svc.contacts.resolve(args[0])
         fmt = args[1].lower() if len(args) > 1 else "html"

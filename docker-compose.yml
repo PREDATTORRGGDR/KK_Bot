@@ -12,7 +12,10 @@ services:
       - keykey-media:/app/media
       - keykey-logs:/app/logs
     networks:
-      - keykey-net
+      keykey-net:
+      # Mini App: Caddy of LooksmaxBot proxies keykey.144-31-166-57.sslip.io to keykey-web:8080. No ports published.
+      looksmaxbot_appnet:
+        aliases: [keykey-web]
     deploy:
       resources:
         limits:
@@ -39,3 +42,5 @@ volumes:
 networks:
   keykey-net:
     name: keykey-net
+  looksmaxbot_appnet:
+    external: true

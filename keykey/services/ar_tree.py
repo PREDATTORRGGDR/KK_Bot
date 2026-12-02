@@ -59,6 +59,8 @@ class TreeService:
 
     def __init__(self, db: Database) -> None:
         self.db = db
+        # (node id, monotonic deadline): the owner's next photo / video / file in the bot chat goes to that option
+        self.waiting: tuple[int, float] | None = None
 
     @staticmethod
     def _node(row) -> Node:

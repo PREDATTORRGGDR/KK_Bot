@@ -182,3 +182,41 @@ class Prefs:
 
     async def set_autoreply_on(self, on: bool) -> None:
         await self._set("autoreply_on", "1" if on else "0")
+
+
+SETTING_KEYS = ("digest", "cache", "spam", "spam_delay", "tz")
+
+
+def validate_setting(key: str, raw: str) -> str | None:
+    """Normalized value of a typed setting or None if invalid."""
+    raw = str(raw).strip()
+    if key == "digest":
+        times = parse_times(raw)
+        return ", ".join(times) if times else None
+    if key == "cache":
+        return raw if raw.isdigit() and 1 <= int(raw) <= 3650 else None
+    if key == "spam":
+        return raw if raw.isdigit() and int(raw) <= 1_000_000 else None
+    if key == "spam_delay":
+        try:
+            value = float(raw.replace(",", ".").rstrip("сs").strip())
+        except ValueError:
+            return None
+        return f"{value:g}" if 0 <= value <= 3600 else None
+    if key == "tz":
+        return raw if valid_tz(raw) else None
+    return None
+
+
+async def apply_setting(prefs: Prefs, key: str, value: str) -> None:
+    """Store a value that passed validate_setting."""
+    if key == "digest":
+        await prefs.set_digest_times(parse_times(value) or [])
+    elif key == "cache":
+        await prefs.set_cache_days(int(value))
+    elif key == "spam":
+        await prefs.set_max_spam(int(value))
+    elif key == "spam_delay":
+        await prefs.set_spam_delay(float(value))
+    elif key == "tz":
+        await prefs.set_tz(value)

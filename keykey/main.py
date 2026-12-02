@@ -18,6 +18,7 @@ from keykey.handlers import business, menu, owner
 from keykey.services.reminders import CHECK_EVERY
 from keykey.services.scheduler import Scheduler
 from keykey.utils import RetryAfterMiddleware, notify_owner, setup_logging
+from keykey.web.server import WebServer
 
 logger = logging.getLogger("keykey")
 
@@ -117,6 +118,8 @@ async def main() -> None:
     scheduler.daily("db_backup", db_backup_times, db_backup_job(svc))
     scheduler.start()
 
+    web = WebServer(svc)
+    await web.start()
     await owner.set_owner_commands(bot, config)
     await svc.fun.resume_pending()
     await notify_owner(bot, config, T.started())
@@ -125,6 +128,7 @@ async def main() -> None:
         await dp.start_polling(bot, allowed_updates=ALLOWED_UPDATES, handle_signals=True)
     finally:
         logger.info("keykey stopping")
+        await web.stop()
         await scheduler.stop()
         await svc.fun.stop()
         await svc.backup.drain()

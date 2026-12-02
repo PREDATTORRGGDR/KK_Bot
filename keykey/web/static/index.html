@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0F1014">
+  <title>keykey</title>
+  <link rel="preload" href="/static/fonts/onest-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/static/style.css?v=1">
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <a class="mark" href="#home" aria-label="keykey, главная">
+      <svg viewBox="0 0 40 24" width="40" height="24" aria-hidden="true">
+        <path d="M5 3v18M5 13.5 15 3M8.2 10.2 15 21" class="k1"/>
+        <path d="M23 3v18M23 13.5 33 3M26.2 10.2 33 21" class="k2"/>
+      </svg>
+    </a>
+    <p class="link-state" id="link-state" role="status"></p>
+  </header>
+
+  <main id="view" tabindex="-1"></main>
+
+  <nav class="tabs" aria-label="Разделы">
+    <a href="#home" data-tab="home">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11.5 12 4l8 7.5M6.5 9.5V20h11V9.5"/></svg>
+      <span>Главная</span>
+    </a>
+    <a href="#autoreply" data-tab="autoreply">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v10H10l-5 4z"/><path d="M9 9.5h6"/></svg>
+      <span>Автоответ</span>
+    </a>
+    <a href="#contacts" data-tab="contacts">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5"/></svg>
+      <span>Контакты</span>
+    </a>
+    <a href="#more" data-tab="more">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h9"/></svg>
+      <span>Ещё</span>
+    </a>
+  </nav>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/static/app.js?v=1"></script>
+</body>
+</html>

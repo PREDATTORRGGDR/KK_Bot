@@ -27,6 +27,9 @@ class Config(BaseSettings):
     log_level: str = "INFO"
     # Notify about the owner's own deleted/edited messages too (off by default: noise).
     notify_own: bool = False
+    # Mini App: the web server inside the bot (0 = off) and its public https address for the buttons.
+    web_port: int = 8080
+    webapp_url: str = ""
 
     @field_validator("owner_id")
     @classmethod
