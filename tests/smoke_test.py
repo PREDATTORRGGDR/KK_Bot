@@ -851,6 +851,21 @@ async def tree_check(svc, session, feed, press, om):
     assert await client("2") == [] and await client("0") == [], "the bot is silent after the owner wrote"
     ok("tree: menu times out; the owner's message ends the menu and the bot keeps quiet (cooldown)")
 
+    # «Другое»: a root answer, then the person writes their question; the bot keeps quiet, «0» brings the menu
+    other = await tree.add(None, "Другое", "По другому вопросу пиши, отвечу сам.")
+    await db.execute("DELETE FROM autoreply_log")
+    await db.execute("DELETE FROM ar_state")
+    sent = await client("привет")
+    assert "3 - Другое" in sent[0].text, sent[0].text
+    sent = await client("3")
+    assert sent[0].text.startswith("По другому вопросу пиши, отвечу сам.") and "0 - назад" in sent[0].text
+    for text in ("хочу узнать про опт", "сколько будет 1000 звёзд?", "ау", "🙏"):
+        assert await client(text) == [], f"quiet after «Другое»: {text}"
+    sent = await client("0")
+    assert sent[0].text.startswith("Я сплю.") and "1 - за карту" in sent[0].text, "0 = back to the menu"
+    await tree.delete(other.id)
+    ok("tree: «Другое» -> the person writes freely, the bot keeps quiet; «0» brings the menu back")
+
     await db.execute("UPDATE autoreply_log SET last_sent_at = last_sent_at - 90000")
     await client("привет")
     await tree.delete(card.id)  # the owner removes a branch while a chat is in it
