@@ -16,7 +16,8 @@ from aiogram.types import BufferedInputFile
 from keykey import texts as T
 from keykey.container import Services
 from keykey.handlers.inline_commands import add_note, check_template_name, reset_contact, set_tag
-from keykey.prefs import AR_TEXTS, SETTING_KEYS, apply_setting, validate_setting
+from keykey.guide_texts import PAGES as GUIDE
+from keykey.prefs import AR_TEXTS, FLAGS, SETTING_KEYS, apply_setting, validate_setting
 from keykey.services.ar_tree import MEDIA_KINDS, TEXT_MAX, TITLE_MAX, render_menu
 from keykey.services.contacts import normalize_tag
 from keykey.services.export import FORMATS
@@ -128,6 +129,7 @@ async def build_state(svc: Services) -> dict:
                      "spam_delay": p.spam_delay, "tz": p.tz, "backup_auto": p.backup_auto,
                      "backup_time": p.backup_time},
         "notify": [{"event": e, "own": own, "on": p.notify(e, own)} for e, own in NOTIFY_SWITCHES],
+        "flags": {k: p.flag(k) for k in FLAGS},
         "blacklist": [{"id": r["user_id"], "name": full_name(r["first_name"], r["last_name"]) or str(r["user_id"]),
                        "username": r["username"]} for r in blacklist],
         "tags": [{"tag": t, "icon": b.icon, "label": TAG_LABELS.get(t, t), "hint": TAG_HINTS.get(t, ""),
@@ -359,17 +361,18 @@ async def a_contacts(svc: Services, body: dict) -> dict:
 @action("contact")
 async def a_contact(svc: Services, body: dict) -> dict:
     uid = _int(body, "id")
-    c = await svc.contacts.get(uid)
     tags = await svc.contacts.tags(uid)
-    return {"id": uid, "name": c.name, "username": c.username, "card": await svc.contacts.card_text(uid),
+    return {**await svc.contacts.profile(uid),
             "tags": sorted(tags), "labels": sorted(t for t in tags if t not in TAG_REGISTRY),
             "blocked": await svc.autoreply.is_blacklisted(uid),
             "backup_on": await svc.backup.enabled(uid), "backup_count": await svc.backup.count(uid)}
 
 
-@action("contact_info")
-async def a_contact_info(svc: Services, body: dict) -> dict:
-    return {"html": await svc.contacts.info_text(_int(body, "id"))}
+@action("note_delete")
+async def a_note_delete(svc: Services, body: dict) -> dict:
+    if not await svc.contacts.delete_note(_int(body, "id"), _int(body, "note_id")):
+        raise Fail("Заметка уже удалена")
+    return {}
 
 
 @action("contact_tag")
@@ -458,8 +461,10 @@ async def a_stats(svc: Services, body: dict) -> dict:
     period = str(body.get("period"))
     period = period if period in PERIODS else "today"
     s = await svc.stats.collect(period)
-    return {"html": T.stats(period, s.incoming, s.outgoing, s.top, s.buckets, s.deleted, s.edited, s.autoreplies,
-                            s.purged, s.unanswered_now)}
+    return {"period": period, "incoming": s.incoming, "outgoing": s.outgoing,
+            "top": [{"name": name, "count": n} for name, n in s.top], "buckets": s.buckets,
+            "deleted": s.deleted, "edited": s.edited, "autoreplies": s.autoreplies, "purged": s.purged,
+            "unanswered": s.unanswered_now}
 
 
 @action("backups")
@@ -471,9 +476,30 @@ async def a_backups(svc: Services, body: dict) -> dict:
 
 @action("guide")
 async def a_guide(svc: Services, body: dict) -> dict:
-    page = str(body.get("page") or "")
-    return {"html": T.guide(page) if page != "short" else T.short_guide(),
-            "pages": [{"key": k, "title": T.guide_button(k)} for k in T.PAGES]}
+    return {"pages": [{"key": k, "title": title, "summary": summary, "body": text.strip()}
+                      for k, (title, summary, text) in GUIDE.items()]}
+
+
+@action("search")
+async def a_search(svc: Services, body: dict) -> dict:
+    query = _text(body, "q", 100)
+    if len(query) < 2:
+        raise Fail("Хотя бы 2 буквы")
+    rows = await svc.export.search(query, 30)
+    return {"items": [{"chat_id": r["chat_id"], "name": full_name(r["first_name"], r["last_name"]) or str(r["chat_id"]),
+                       "when": fmt_ts(r["date"], svc.prefs.zone), "text": r["text"] or "",
+                       "deleted": r["deleted_at"] is not None} for r in rows]}
+
+
+@action("status")
+async def a_status(svc: Services, body: dict) -> dict:
+    conns = await svc.connections.all()
+    row = await svc.db.fetchone("SELECT COUNT(*) AS n, COUNT(DISTINCT chat_id) AS chats, MAX(date) AS last FROM messages")
+    return {"connections": [{"enabled": c.is_enabled, "reply": c.can_reply, "delete": c.can_delete,
+                             "delete_all": c.can_delete_all} for c in conns],
+            "messages": int(row["n"] or 0), "chats": int(row["chats"] or 0),
+            "last": fmt_ts(row["last"], svc.prefs.zone) if row["last"] else None,
+            "cache_days": svc.prefs.cache_days}
 
 
 # ───────── settings ─────────
@@ -509,6 +535,15 @@ async def a_notify(svc: Services, body: dict) -> dict:
         raise Fail("Нет такого уведомления")
     if svc.prefs.notify(event, own) != _bool(body, "on"):
         await svc.prefs.toggle_notify(event, own)
+    return {}
+
+
+@action("flag")
+async def a_flag(svc: Services, body: dict) -> dict:
+    key = str(body.get("key"))
+    if key not in FLAGS:
+        raise Fail("Нет такого переключателя")
+    await svc.prefs.set_flag(key, _bool(body, "on"))
     return {}
 
 

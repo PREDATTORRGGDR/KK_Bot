@@ -1,6 +1,7 @@
 """Module 4: unanswered chats and the morning/evening digest."""
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass
 
 from keykey.db import Database
@@ -21,6 +22,20 @@ FROM ranked r LEFT JOIN contacts c ON c.user_id = r.chat_id
 WHERE r.rn = 1 AND r.is_outgoing = 0 AND r.date <= ? AND COALESCE(c.is_bot, 0) = 0
 ORDER BY r.date ASC
 """
+
+
+NO_REPLY_KINDS = {"sticker", "animation", "dice", "gift", "unique_gift"}  # nothing to answer to
+ANSWER_EVENTS = ("autoreply", "ar_choice")  # the greeting, the «не беспокоить» text, a menu answer
+
+
+def needs_reply(msg_type: str | None, text: str | None) -> bool:
+    """A sticker, GIF, dice or a text of emoji and punctuation only does not wait for an answer."""
+    if msg_type in NO_REPLY_KINDS:
+        return False
+    if msg_type == "text" and text and all(
+            ch.isspace() or unicodedata.category(ch)[0] in "SP" or ch in "‍️⃣" for ch in text):
+        return False
+    return True
 
 
 @dataclass(slots=True)
@@ -47,9 +62,28 @@ class UnansweredService:
         for r in rows:
             if has_flag(await get_contact_tags(self.db, r["chat_id"]), "hide_unanswered"):
                 continue
+            if not await self._waits(r["chat_id"], r["date"]):
+                continue
             result.append(Waiting(r["chat_id"], r["first_name"], r["last_name"], r["username"],
                                   now - r["date"], r["text"], r["msg_type"]))
         return result
+
+    async def _waits(self, chat_id: int, last_in: int) -> bool:
+        """Does this chat really wait for the owner (see the two switches in the app's settings)?"""
+        if self.prefs.autoreply_answers:
+            answered = await self.db.fetchval(
+                f"SELECT MAX(created_at) FROM events WHERE chat_id = ? AND kind IN ({','.join('?' * len(ANSWER_EVENTS))})",
+                (chat_id, *ANSWER_EVENTS))
+            if answered is not None and int(answered) >= last_in:
+                return False  # the bot answered the person's last message and they wrote nothing after it
+        if self.prefs.light_no_reply:
+            rows = await self.db.fetchall(
+                "SELECT msg_type, text FROM messages WHERE chat_id = ? AND is_outgoing = 0 AND deleted_by_bot = 0 "
+                "AND id > COALESCE((SELECT MAX(id) FROM messages WHERE chat_id = ? AND is_outgoing = 1 "
+                "AND via_bot = 0), 0) ORDER BY id DESC LIMIT 50", (chat_id, chat_id))  # id = arrival order
+            if rows and not any(needs_reply(r["msg_type"], r["text"]) for r in rows):
+                return False
+        return True
 
     async def count(self) -> int:
         return len(await self.list())

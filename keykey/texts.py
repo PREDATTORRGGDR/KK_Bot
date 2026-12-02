@@ -10,7 +10,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable, Mapping, Sequence
 
-from keykey.guide_texts import INTRO, PAGES, SHORT_GUIDE
 from keykey.utils import esc, full_name, truncate
 
 BRAND = "🔑 keykey"
@@ -656,22 +655,6 @@ def share_hint(kind: str) -> str:
     return icon + SHARE_HINTS[kind]
 
 
-# ───────────────────────── guide ─────────────────────────
-
-def guide(page: str) -> str:
-    """The contents screen, or one page of the guide (wording lives in guide_texts)."""
-    if page not in PAGES:
-        return f"{head('📖', 'Гайд')}\n{INTRO}"
-    icon, title, body = PAGES[page]
-    number = list(PAGES).index(page) + 1
-    return f"{head(icon, title)}\n{body}\n\n<i>Раздел {number} из {len(PAGES)}</i>"
-
-
-def guide_button(page: str) -> str:
-    icon, title, _ = PAGES[page]
-    return f"{icon} {title}"
-
-
 # ───────────────────────── reminders ─────────────────────────
 
 def reminder(who: str, text: str, quoted: str | None) -> str:
@@ -764,17 +747,6 @@ def love_frames() -> list[str]:
 
 def love_done(name: str) -> str:
     return ok(f"Отправляю сердце · {esc(name)}")
-
-
-# ───────────────────────── short guide ─────────────────────────
-
-def short_guide() -> str:
-    """Every command in one message («/short_guide», «.кратко»)."""
-    blocks = [f"{head('⚡', 'Все команды коротко')}"]
-    for title, lines in SHORT_GUIDE:
-        blocks.append(f"<b>{title}</b>\n" + "\n".join(lines))
-    blocks.append("📖 Подробно: <code>.гайд</code> или /guide")
-    return "\n\n".join(blocks)
 
 
 # ───────────────────────── «заготовки» ─────────────────────────
@@ -1429,3 +1401,23 @@ def tree_media_saved(title: str, kind: str) -> str:
 
 def tree_media_late() -> str:
     return warn("Вариант не ждёт медиа: открой его в приложении и нажми «Прикрепить медиа»")
+
+
+def open_in_app(title: str) -> str:
+    """A chat command whose answer lives in the app: one line, the button opens the page."""
+    return f"{title}: открой в приложении 👇"
+
+
+# ───────────────────────── gifts ─────────────────────────
+
+def gift(who: str, name: str, stars: int | None, convert: int | None, note: str | None, unique: bool) -> str:
+    """«🎁 Алекс подарил тебе …». `who` is a ready link."""
+    what = f"<b>{esc(name)}</b>"
+    if stars:
+        what += f" за {stars} ⭐"
+    lines = [f"🎁 {who} дарит тебе {'уникальный подарок ' if unique else 'подарок '}{what}"]
+    if convert:
+        lines.append(f"Можно обменять на {convert} ⭐")
+    if note:
+        lines.append(f"<blockquote>{esc(note)}</blockquote>")
+    return "\n".join(lines)

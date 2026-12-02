@@ -40,7 +40,7 @@ def mode_watcher(svc: Services):
         current = await svc.modes.effective_mode()
         last = state["last"]
         state["last"] = current
-        if last is not None and last[0] != current[0]:
+        if last is not None and last[0] != current[0] and svc.prefs.flag("notify_mode_switch"):
             await notify_owner(svc.bot, svc.config, T.mode_switched(current[0], current[1] == "schedule"))
 
     return job
@@ -109,7 +109,7 @@ async def main() -> None:
     scheduler.every("heartbeat", 60, beat)
 
     async def digest_times() -> list[str]:
-        return svc.prefs.digest_times
+        return svc.prefs.digest_times if svc.prefs.flag("digest_on") else []
 
     async def db_backup_times() -> list[str]:
         return [svc.prefs.backup_time] if svc.prefs.backup_auto else []
@@ -122,7 +122,8 @@ async def main() -> None:
     await web.start()
     await owner.set_owner_commands(bot, config)
     await svc.fun.resume_pending()
-    await notify_owner(bot, config, T.started())
+    if svc.prefs.flag("notify_started"):
+        await notify_owner(bot, config, T.started())
     await svc.connections.refresh_all()  # rights check at startup (warns once if delete-any is missing)
     try:
         await dp.start_polling(bot, allowed_updates=ALLOWED_UPDATES, handle_signals=True)

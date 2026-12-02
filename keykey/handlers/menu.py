@@ -1,6 +1,6 @@
-"""The owner's private chat with the bot. Settings moved to the Mini App: /start, /menu and /app answer
-with the «Открыть keykey» button; what is left here are the guide pages, the buttons under notifications
-and the media for autoreply menu options (the owner sends it to the bot after «Прикрепить медиа»)."""
+"""The owner's private chat with the bot. Settings live in the Mini App: /start, /menu and /app answer
+with the «Открыть keykey» button; what is left here are the buttons under notifications and the media
+for autoreply menu options (the owner sends it to the bot after «Прикрепить»)."""
 from __future__ import annotations
 
 import logging
@@ -13,6 +13,7 @@ from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
+from keykey import keyboards as K
 from keykey import texts as T
 from keykey.config import Config
 from keykey.container import Services
@@ -21,7 +22,7 @@ from keykey.handlers.inline_commands import set_tag
 from keykey.keyboards import CB, SEP
 from keykey.services.ar_tree import MEDIA_KINDS
 from keykey.services.media import extract_media
-from keykey.utils import NO_PREVIEW, safe_handler
+from keykey.utils import NO_PREVIEW, esc, safe_handler
 
 logger = logging.getLogger("keykey.menu")
 
@@ -41,16 +42,6 @@ async def send_screen(message: Message, screen: tuple[str, InlineKeyboardMarkup 
     await message.answer(screen[0], reply_markup=screen[1], link_preview_options=NO_PREVIEW)
 
 
-async def send_unanswered(message: Message, svc: Services) -> None:
-    full, safe = await S.unanswered(svc)
-    try:
-        await message.answer(full[0], reply_markup=full[1])
-    except TelegramBadRequest as exc:  # tg://user links can be refused by the user's privacy settings
-        if "BUTTON_USER" not in str(exc).upper():
-            raise
-        await message.answer(safe[0], reply_markup=safe[1])
-
-
 # ───────── callback actions ─────────
 
 Action = Callable[[CallbackQuery, Services, list[str]], Awaitable[str | None]]
@@ -64,20 +55,13 @@ def action(name: str) -> Callable[[Action], Action]:
     return deco
 
 
-@action("g")
-async def a_guide(cb, svc, v):
-    await edit(cb, *await S.guide(v[0] if v else ""))
-
-
-@action("sg")
-async def a_short_guide(cb, svc, v):
-    await edit(cb, *await S.short_guide())
-
-
 @action("ncard")
 async def a_notice_card(cb, svc, v):
-    text, markup = await S.card(svc, int(v[0]))
-    await svc.bot.send_message(svc.config.owner_id, text, reply_markup=markup, link_preview_options=NO_PREVIEW)
+    """Buttons sent before the app existed: the card now opens in the app."""
+    uid = int(v[0])
+    name = (await svc.contacts.get(uid)).name
+    await svc.bot.send_message(svc.config.owner_id, T.open_in_app(f"🪪 Карточка · {esc(name)}"),
+                               reply_markup=K.app(f"contact/{uid}"))
 
 
 @action("nmute")
@@ -141,7 +125,7 @@ def get_router(config: Config) -> Router:
             return
         if waiting is None or waiting[1] < time.monotonic():
             svc.tree.waiting = None
-            await message.answer(T.tree_media_late(), reply_markup=S.K.app("autoreply"))
+            await message.answer(T.tree_media_late(), reply_markup=K.app("autoreply"))
             return
         svc.tree.waiting = None
         node = await svc.tree.get(waiting[0])
@@ -149,7 +133,7 @@ def get_router(config: Config) -> Router:
             await message.answer(T.tree_media_late())
             return
         await svc.tree.set_media(node.id, media.kind, media.file_id)
-        await message.answer(T.tree_media_saved(node.title, media.kind), reply_markup=S.K.app(f"node/{node.id}"))
+        await message.answer(T.tree_media_saved(node.title, media.kind), reply_markup=K.app(f"node/{node.id}"))
 
     @router.callback_query(CB.filter())
     @safe_handler

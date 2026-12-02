@@ -9,6 +9,15 @@ from keykey.db import Database
 
 _HM_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 _KEY = "pref."
+# On/off preferences the app switches directly: key -> default.
+FLAGS = {
+    "autoreply_answers": True,   # an autoreply to the person's last message takes the chat off «ждут ответа»
+    "light_no_reply": True,      # stickers, GIFs, gifts and emoji-only messages wait for nothing
+    "notify_gifts": True,        # «🎁 X дарит тебе …»
+    "notify_mode_switch": False,  # «режим сменился» by the schedule
+    "notify_started": False,     # «keykey запущен» after every restart
+    "digest_on": True,           # morning / evening digest
+}
 DND_TEXT = "Я сейчас занят, не беспокой меня. Следующие сообщения будут удаляться."
 # Autoreply menu: texts the owner can change in the Mini App. {n} = how many options there are.
 AR_TEXTS = {
@@ -123,6 +132,23 @@ class Prefs:
     def dnd_text(self) -> str:
         return self._v.get("dnd_text", DND_TEXT)
 
+    def flag(self, key: str) -> bool:
+        return self._v.get(key, "1" if FLAGS[key] else "0") == "1"
+
+    @property
+    def autoreply_answers(self) -> bool:
+        return self.flag("autoreply_answers")
+
+    @property
+    def light_no_reply(self) -> bool:
+        return self.flag("light_no_reply")
+
+    async def set_flag(self, key: str, on: bool) -> None:
+        """Simple on/off preferences listed in FLAGS."""
+        if key not in FLAGS:
+            raise KeyError(key)
+        await self._set(key, "1" if on else "0")
+
     @property
     def ar_menu_modes(self) -> list[str]:
         """Modes in which the autoreply comes with the numbered menu."""
@@ -182,6 +208,9 @@ class Prefs:
 
     async def set_autoreply_on(self, on: bool) -> None:
         await self._set("autoreply_on", "1" if on else "0")
+
+
+# On/off preferences the app switches directly: key -> default.
 
 
 SETTING_KEYS = ("digest", "cache", "spam", "spam_delay", "tz")

@@ -41,32 +41,6 @@ const chevron = () => {
   p.setAttribute("d", "M1.5 1.5 6.5 6.5l-5 5"); s.append(p); return s;
 };
 
-/* Telegram HTML from the bot's texts -> safe DOM (whitelist of tags, links only to http(s)/tg) */
-const ALLOWED = new Set(["B", "STRONG", "I", "EM", "U", "S", "CODE", "PRE", "A", "BLOCKQUOTE", "BR"]);
-function tgHtml(html) {
-  const doc = new DOMParser().parseFromString(`<div>${html}</div>`, "text/html");
-  const walk = (node) => {
-    const out = document.createDocumentFragment();
-    for (const n of node.childNodes) {
-      if (n.nodeType === Node.TEXT_NODE) { out.append(n.textContent); continue; }
-      if (n.nodeType !== Node.ELEMENT_NODE) continue;
-      if (!ALLOWED.has(n.tagName)) { out.append(walk(n)); continue; }
-      const el = document.createElement(n.tagName.toLowerCase());
-      if (n.tagName === "A") {
-        const href = n.getAttribute("href") || "";
-        if (/^(https?:|tg:)/i.test(href)) {
-          el.setAttribute("href", href);
-          el.addEventListener("click", (e) => { e.preventDefault(); openLink(href); });
-        }
-      }
-      el.append(walk(n));
-      out.append(el);
-    }
-    return out;
-  };
-  return h("div", { class: "tg" }, walk(doc.body.firstChild));
-}
-
 function openLink(href) {
   if (tg && /^https:\/\/t\.me\//.test(href)) tg.openTelegramLink(href);
   else if (tg && /^https?:/.test(href)) tg.openLink(href);
@@ -465,63 +439,162 @@ function screenContact(id) {
   return [box];
 }
 
+/* label: value rows; values in tabular figures */
+function facts(rows) {
+  return h("dl", { class: "facts" }, rows.filter(([, v]) => v !== null && v !== undefined && v !== "").map(([k, v]) =>
+    h("div", {}, h("dt", {}, k), h("dd", { class: "num" }, v))));
+}
+
+/* 24 hourly (or 12 two-hour) columns, the busiest one lime */
+function hoursChart(values, step) {
+  const max = Math.max(...values, 1);
+  const peak = values.indexOf(Math.max(...values));
+  const label = (i) => `${String(i * step).padStart(2, "0")}:00`;
+  return h("figure", { class: "chart" },
+    h("div", { class: "bars", role: "img", "aria-label": `Больше всего сообщений около ${label(peak)}` },
+      values.map((v, i) => h("span", { class: i === peak && v ? "col peak" : "col", title: `${label(i)}: ${v}`,
+        style: `height:${Math.max(v ? 6 : 2, Math.round((v / max) * 100))}%` }))),
+    h("figcaption", { class: "axis num" }, ["00", "06", "12", "18", "24"].map((t) => h("span", {}, t))));
+}
+
 function contactBody(c) {
   const note = textarea("", 2000, { placeholder: "Например: должен 500, перезвонить в пятницу", "aria-label": "Заметка" });
   const label = h("input", { type: "text", placeholder: "клиент", maxlength: 32, "aria-label": "Новая метка" });
   const change = (name, body, done) => act(name, { id: c.id, ...body }, done);  // act() redraws the card
-  const info = h("div", {});
+  const a = c.archive;
+  const busy = c.hours.some((v) => v > 0);
   return [
     h("h1", {}, c.name),
-    c.username && h("p", { class: "lede" }, `@${c.username}`),
+    h("p", { class: "lede" }, [c.username ? `@${c.username}` : "без ника", `ID ${c.id}`].join(", ")),
     c.username && h("div", { class: "actions" }, btn("Написать", () => openLink(`https://t.me/${c.username}`), "primary")),
-    h("div", { style: "margin-top:14px" }, tgHtml(c.card)),
+    h("h2", {}, "Переписка"),
+    h("div", { class: "group" }, facts([
+      ["Сообщений в архиве", `${a.total}`],
+      ["От него", `${a.theirs}`], ["Твоих", `${a.mine}`],
+      ["Удалил", a.deleted ? `${a.deleted}` : null], ["Изменил", a.edited ? `${a.edited}` : null],
+      ["Стёрто мутом", c.purged ? `${c.purged}` : null],
+      ["Последнее", c.last], ["Впервые написал", c.first_seen],
+    ])),
+    h("p", { class: "hint" }, `Архив хранится ${c.cache_days} дн., считается только то, что пришло после подключения бота.`),
+    busy && h("h2", {}, "Когда пишет"),
+    busy && hoursChart(c.hours, 1),
     h("h2", {}, "Как бот с ним обходится"),
     h("div", { class: "group" },
       S.tags.map((t) => switchRow(t.label, t.hint, c.tags.includes(t.tag), (v) => change("contact_tag", { tag: t.tag, on: v }))),
       switchRow("Чёрный список", "Бот никогда не отвечает этому человеку", c.blocked,
         (v) => change("contact_block", { on: v }))),
     h("h2", {}, "Свои метки"),
-    h("div", { class: "chips" }, c.labels.map((l) => h("button", { type: "button", class: "chip", "aria-pressed": "true",
-      "aria-label": `Снять метку ${l}`, onclick: () => change("contact_tag", { tag: l, on: false }, "Метка снята") }, `#${l}  ×`))),
+    c.labels.length ? h("div", { class: "chips" }, c.labels.map((l) => h("button", { type: "button", class: "chip", "aria-pressed": "true",
+      "aria-label": `Снять метку ${l}`, onclick: () => change("contact_tag", { tag: l, on: false }, "Метка снята") }, `#${l}  ×`))) : null,
     h("div", { class: "inline", style: "margin-top:10px" }, label,
       btn("Добавить", () => change("contact_tag", { tag: label.value, on: true }, "Метка добавлена"))),
-    h("h2", {}, "Заметка"),
-    note.el,
+    h("h2", {}, "Заметки"),
+    c.notes.length ? h("div", { class: "group" }, c.notes.map((n) => h("div", { class: "row" },
+      h("div", { class: "row-main" }, h("span", { class: "row-title", style: "white-space:pre-wrap" }, n.text),
+        h("span", { class: "row-sub num" }, n.when)),
+      btn("Удалить", () => change("note_delete", { note_id: n.id }, "Заметка удалена"), "danger")))) : null,
+    h("div", { style: "margin-top:10px" }, note.el),
     h("div", { class: "actions" }, btn("Добавить заметку", () => change("contact_note", { text: note.input.value }, "Заметка добавлена"), "primary")),
+    h("h2", {}, "О человеке"),
+    h("div", { class: "group" }, facts([
+      ["Premium", c.premium === null ? "неизвестно" : c.premium ? "да" : "нет"],
+      ["Язык Telegram", c.language || "неизвестно"],
+      ["Телефон", c.phone],
+    ])),
+    h("p", { class: "hint" }, "Только то, что видно из вашей переписки. Телефон есть, если человек сам прислал свой контакт."),
+    c.history.length > 1 && h("h2", {}, "Прошлые имена и ники"),
+    c.history.length > 1 && h("div", { class: "group" }, c.history.map((x) => h("div", { class: "row" },
+      h("div", { class: "row-main" }, h("span", { class: "row-title" }, x.name || "без имени"),
+        x.username && h("span", { class: "row-sub" }, `@${x.username}`)),
+      h("span", { class: "row-value num" }, x.when)))),
     h("h2", {}, "Архив"),
     h("div", { class: "group" },
-      switchRow("Бэкап чата", c.backup_count ? `Сохранено сообщений: ${c.backup_count}` : "Копирует переписку с фото и правками",
+      switchRow("Бэкап чата", c.backup_count ? `Сохранено сообщений: ${c.backup_count}` : "Хранит переписку без срока, с фото и правками",
         c.backup_on, (v) => change("contact_backup", { on: v }, v ? "Бэкап включён" : "Бэкап выключен, сохранённое осталось")),
       c.backup_count ? buttonRow("Прислать бэкап в чат", () => act("contact_backup_send", { id: c.id })) : null,
-      h("div", { class: "field" }, h("span", { class: "label" }, "Экспорт переписки в чат с ботом"),
+      h("div", { class: "field" }, h("span", { class: "label" }, "Экспорт переписки файлом в чат с ботом"),
         h("div", { class: "actions", style: "margin:0" }, ["txt", "json", "html"].map((f) =>
           btn(f.toUpperCase(), () => act("contact_export", { id: c.id, fmt: f })))))),
-    h("h2", {}, "Ещё"),
-    h("div", { class: "group" },
+    h("div", { class: "group", style: "margin-top:24px" },
       buttonRow("Переслать контакт мне", () => act("contact_share", { id: c.id })),
-      buttonRow("Всё, что известно о человеке", async () => {
-        try { const r = await call("/api/contact_info", { id: c.id }); info.replaceChildren(h("div", { style: "margin-top:12px" }, tgHtml(r.html))); }
-        catch (e) { fail(e); }
-      }),
       buttonRow("Сбросить метки и заметки", async () => {
         if (await confirmed(`Снять все метки и удалить заметки ${c.name}?`)) await change("contact_reset", {}, "Сброшено");
       }, "danger")),
-    info,
   ];
 }
 
 function screenMore() {
+  const st = S.status;
+  const lacking = st.connected && Object.values(st.rights).some((v) => !v);
   return [
     h("h1", {}, "Ещё"),
     h("div", { class: "group", style: "margin-top:14px" },
       linkRow("#dnd", "Не беспокоить", null, S.dnd.on ? "вкл" : "выкл"),
       linkRow("#templates", "Заготовки текстов", null, S.templates.length || null),
-      linkRow("#reminders", "Напоминания", null, S.reminders.length || null),
+      linkRow("#reminders", "Напоминания", null, S.reminders.length || null)),
+    h("div", { class: "group", style: "margin-top:14px" },
       linkRow("#stats", "Статистика"),
+      linkRow("#search", "Поиск по архиву"),
+      linkRow("#backups", "Бэкапы чатов")),
+    h("div", { class: "group", style: "margin-top:14px" },
       linkRow("#settings", "Настройки и уведомления"),
-      linkRow("#guide", "Гайд по командам")),
-    h("p", { class: "hint" }, "Команды в чатах (.мут, .инфо, .спам и другие) работают как раньше: все они в гайде."),
+      linkRow("#status", "Подключение", null, !st.connected ? "нет" : lacking ? "не все права" : "в порядке",
+        !st.connected || lacking ? "warn" : ""),
+      linkRow("#guide", "Гайд")),
   ];
+}
+
+function screenStatus() {
+  const box = h("div", {}, skeleton(3));
+  const RIGHTS = { reply: "Отвечать от твоего имени", delete: "Удалять свои сообщения", delete_all: "Удалять любые сообщения" };
+  const WHY = { reply: "автоответ, заготовки, фишки", delete: "команды с точкой исчезают из чата", delete_all: "мут и «не беспокоить»" };
+  call("/api/status", {}).then((r) => {
+    const conn = r.connections.find((x) => x.enabled) || r.connections[0];
+    box.replaceChildren(
+      conn ? h("div", { class: "group" }, Object.entries(RIGHTS).map(([k, t]) => h("div", { class: `row ${conn[k] ? "" : "warn"}` },
+        h("div", { class: "row-main" }, h("span", { class: "row-title" }, t), h("span", { class: "row-sub" }, WHY[k])),
+        h("span", { class: "row-value" }, conn[k] ? "есть" : "нет"))))
+        : h("div", { class: "group" }, h("p", { class: "empty" }, "Бизнес не подключён. Telegram → Настройки → Telegram Business → Чат-боты: добавь keykey и выбери «Все личные чаты».")),
+      conn && !conn.enabled && h("p", { class: "hint" }, "Подключение выключено в настройках Telegram Business."),
+      h("h2", {}, "Архив"),
+      h("div", { class: "group" }, facts([["Сообщений", `${r.messages}`], ["Чатов", `${r.chats}`],
+        ["Последнее", r.last || "ещё нет"], ["Хранится", `${r.cache_days} дн.`]])),
+      h("p", { class: "hint" }, "Права выдаются в Telegram → Настройки → Telegram Business → Чат-боты → keykey."));
+  }).catch(fail);
+  return [h("h1", {}, "Подключение"), h("div", { style: "margin-top:14px" }, box)];
+}
+
+function screenSearch() {
+  const q = h("input", { type: "search", placeholder: "Слово или фраза", value: ui.sq || "", "aria-label": "Что искать в архиве",
+    onkeydown: (e) => { if (e.key === "Enter") run(); } });
+  const list = h("div", {});
+  async function run() {
+    ui.sq = q.value;
+    if (q.value.trim().length < 2) { list.replaceChildren(); return; }
+    list.replaceChildren(...skeleton(2));
+    try {
+      const r = await call("/api/search", { q: q.value });
+      list.replaceChildren(r.items.length
+        ? h("div", { class: "group" }, r.items.map((m) => h("a", { class: "row", href: `#contact/${m.chat_id}` },
+          h("div", { class: "row-main" }, h("span", { class: "row-title" }, m.name),
+            h("span", { class: "row-sub" }, (m.deleted ? "Удалено: " : "") + m.text)),
+          h("span", { class: "row-value num" }, m.when.slice(0, 10)))))
+        : h("p", { class: "empty" }, "Ничего не нашёл. В архиве только сообщения за последние дни, срок в настройках."));
+    } catch (e) { list.replaceChildren(); fail(e); }
+  }
+  if (ui.sq) setTimeout(run);
+  return [h("h1", {}, "Поиск по архиву"),
+    h("div", { class: "inline", style: "margin:12px 0" }, q, btn("Найти", run, "primary")), list];
+}
+
+function screenBackups() {
+  const box = h("div", {}, skeleton(2));
+  call("/api/backups", {}).then((r) => box.replaceChildren(r.items.length
+    ? h("div", { class: "group" }, r.items.map((b) => linkRow(`#contact/${b.id}`, b.name,
+      b.on ? "Бэкап идёт" : "Выключен, сохранённое осталось", `${b.count}`)))
+    : h("p", { class: "empty" }, "Бэкапов нет. Включить: карточка человека → «Бэкап чата»."))).catch(fail);
+  return [h("h1", {}, "Бэкапы чатов"),
+    h("p", { class: "lede" }, "Чаты, которые хранятся без срока. Справа число сохранённых сообщений."), box];
 }
 
 function screenDnd() {
@@ -590,8 +663,24 @@ function screenReminders() {
 
 function screenStats() {
   const period = ui.period || "today";
-  const box = h("div", { style: "margin-top:14px" }, h("div", { class: "skeleton tall" }));
-  call("/api/stats", { period }).then((r) => box.replaceChildren(tgHtml(r.html))).catch(fail);
+  const box = h("div", { style: "margin-top:14px" }, ...skeleton(2));
+  call("/api/stats", { period }).then((s) => {
+    const top = Math.max(...s.top.map((t) => t.count), 1);
+    const any = s.buckets.some((v) => v > 0);
+    box.replaceChildren(
+      h("div", { class: "group" }, facts([
+        ["Входящих", `${s.incoming}`], ["Твоих", `${s.outgoing}`], ["Автоответов", `${s.autoreplies}`],
+        ["Поймано удалённых", `${s.deleted}`], ["Поймано правок", `${s.edited}`],
+        ["Стёрто мутом", s.purged ? `${s.purged}` : null], ["Ждут ответа сейчас", `${s.unanswered}`],
+      ])),
+      any && h("h2", {}, "Когда идёт переписка"),
+      any && hoursChart(s.buckets, 2),
+      s.top.length ? h("h2", {}, "С кем больше всего") : null,
+      s.top.length ? h("ol", { class: "rank" }, s.top.map((t) => h("li", {},
+        h("span", { class: "rank-name" }, t.name), h("span", { class: "rank-n num" }, t.count),
+        h("span", { class: "rank-bar", style: `width:${Math.round((t.count / top) * 100)}%` })))) : null,
+      !s.incoming && !s.outgoing && h("p", { class: "empty" }, "За этот период сообщений нет."));
+  }).catch(fail);
   const names = { today: "Сегодня", week: "Неделя", month: "Месяц", all: "Всё" };
   return [h("h1", {}, "Статистика"),
     h("div", { class: "segmented small", role: "group", "aria-label": "Период", style: "margin-top:12px" },
@@ -602,6 +691,8 @@ function screenStats() {
 
 function screenSettings() {
   const st = S.settings;
+  const F = S.flags;
+  const flagRow = (key, title, sub) => switchRow(title, sub, F[key], (v) => act("flag", { key, on: v }));
   const field = (key, label, value, attrs, hint) => {
     const input = h("input", { type: "text", value, ...attrs, "aria-label": label });
     return h("div", { class: "field" }, h("label", {}, label),
@@ -613,11 +704,18 @@ function screenSettings() {
     "deleted1": "Я удалил своё сообщение", "edited1": "Я изменил своё сообщение" };
   return [
     h("h1", {}, "Настройки"),
-    h("h2", {}, "Уведомления"),
-    h("div", { class: "group" }, S.notify.map((n) => switchRow(NOTIFY[n.event + (n.own ? 1 : 0)], null, n.on,
-      (v) => act("notify", { event: n.event, own: n.own, on: v })))),
-    h("h2", {}, "Ждут ответа и дайджест"),
+    h("h2", {}, "Что присылать в чат с ботом"),
     h("div", { class: "group" },
+      S.notify.map((n) => switchRow(NOTIFY[n.event + (n.own ? 1 : 0)], null, n.on,
+        (v) => act("notify", { event: n.event, own: n.own, on: v }))),
+      flagRow("notify_gifts", "Подарки", "Кто и что тебе подарил"),
+      flagRow("digest_on", "Дайджест", `В ${st.digest || "—"}: кто ждёт ответа и что поймано`),
+      flagRow("notify_mode_switch", "Смена режима по расписанию", null),
+      flagRow("notify_started", "Бот перезапустился", null)),
+    h("h2", {}, "Ждут ответа"),
+    h("div", { class: "group" },
+      flagRow("autoreply_answers", "Автоответ считается ответом", "Ответил автоответ или меню, а человек больше не писал: чат не ждёт"),
+      flagRow("light_no_reply", "Стикеры и эмодзи не ждут ответа", "Стикеры, GIF, подарки, кубики и сообщения из одних эмодзи"),
       h("div", { class: "field" }, h("label", {}, "Считать чат неотвеченным через, часов"),
         h("div", { class: "inline" }, hours, btn("Сохранить", () => act("unanswered_hours", { hours: hours.value }, "Сохранено")))),
       field("digest", "Время дайджеста", st.digest, { inputmode: "numeric" }, "Через запятую, например 09:00, 21:00")),
@@ -641,21 +739,58 @@ function screenSettings() {
   ];
 }
 
+/* The guide's light markup -> DOM: ## heading, - list, 1. steps, `code`, **bold**. Text only, never HTML. */
+function inline(text) {
+  const out = [];
+  const re = /`([^`]+)`|\*\*([^*]+)\*\*/g;
+  let last = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    out.push(m[1] !== undefined ? h("code", {}, m[1]) : h("b", {}, m[2]));
+    last = re.lastIndex;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+function guideBody(text) {
+  const out = [];
+  let list = null;
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    const bullet = line.match(/^- (.*)$/);
+    const step = line.match(/^\d+\. (.*)$/);
+    if (bullet || step) {
+      const tag = bullet ? "ul" : "ol";
+      if (!list || list.tagName.toLowerCase() !== tag) { list = h(tag, {}); out.push(list); }
+      list.append(h("li", {}, inline((bullet || step)[1])));
+      continue;
+    }
+    list = null;
+    if (!line) continue;
+    if (line.startsWith("## ")) out.push(h("h3", {}, inline(line.slice(3))));
+    else out.push(h("p", {}, inline(line)));
+  }
+  return h("article", { class: "guide" }, out);
+}
+
 function screenGuide(page) {
   const box = h("div", {}, h("div", { class: "skeleton tall" }));
-  call("/api/guide", { page: page || "" }).then((r) => {
-    const keys = r.pages.map((p) => p.key);
-    const i = keys.indexOf(page);
+  const load = S.guide ? Promise.resolve(S.guide) : call("/api/guide", {}).then((r) => (S.guide = r.pages));
+  load.then((pages) => {
+    const i = pages.findIndex((p) => p.key === page);
+    if (i < 0) {
+      box.replaceChildren(h("div", { class: "group" }, pages.map((p) => linkRow(`#guide/${p.key}`, p.title, p.summary))));
+      return;
+    }
+    const p = pages[i];
     box.replaceChildren(
-      page ? tgHtml(r.html) : h("div", { class: "group" },
-        buttonRow("Все команды одним списком", () => { location.hash = "guide/short"; }),
-        r.pages.map((p) => linkRow(`#guide/${p.key}`, p.title))),
-      page && h("div", { class: "actions" },
-        i > 0 && h("a", { class: "btn", href: `#guide/${keys[i - 1]}` }, "Предыдущий раздел"),
-        i >= 0 && i < keys.length - 1 && h("a", { class: "btn", href: `#guide/${keys[i + 1]}` }, "Следующий раздел"),
-        h("a", { class: "btn", href: "#guide" }, "Все разделы")));
+      h("h1", {}, p.title),
+      guideBody(p.body),
+      h("nav", { class: "pager", "aria-label": "Разделы гайда" },
+        i > 0 ? h("a", { class: "btn", href: `#guide/${pages[i - 1].key}` }, h("span", { class: "pager-k" }, "Назад"), pages[i - 1].title) : h("span"),
+        i < pages.length - 1 ? h("a", { class: "btn", href: `#guide/${pages[i + 1].key}` }, h("span", { class: "pager-k" }, "Дальше"), pages[i + 1].title) : h("span")));
   }).catch(fail);
-  return [h("h1", {}, "Гайд"), h("div", { style: "margin-top:12px" }, box)];
+  return page ? [box] : [h("h1", {}, "Гайд"), h("p", { class: "lede" }, "Что умеет keykey и где это включается."), box];
 }
 
 function gate() {
@@ -672,11 +807,11 @@ function gate() {
 const ROUTES = {
   home: screenHome, autoreply: screenAutoreply, contacts: screenContacts, more: screenMore,
   dnd: screenDnd, templates: screenTemplates, reminders: screenReminders, stats: screenStats,
-  settings: screenSettings,
+  settings: screenSettings, status: screenStatus, search: screenSearch, backups: screenBackups,
   node: (a) => screenNode(Number(a)), contact: (a) => screenContact(Number(a)), guide: (a) => screenGuide(a),
 };
 const PARENT = { node: "autoreply", contact: "contacts", dnd: "more", templates: "more", reminders: "more",
-  stats: "more", settings: "more", guide: "more" };
+  stats: "more", settings: "more", guide: "more", status: "more", search: "more", backups: "more" };
 
 function route() {
   const [name, arg] = (location.hash.replace(/^#\/?/, "") || "home").split("/");
@@ -689,7 +824,7 @@ function render() {
   const hash = location.hash;
   const same = hash === lastHash;
   const y = window.scrollY;
-  if (!same) ui = { q: ui.q, period: ui.period, focusTitle: ui.focusTitle };
+  if (!same) ui = { q: ui.q, sq: ui.sq, period: ui.period, focusTitle: ui.focusTitle };
   lastHash = hash;
 
   view.replaceChildren(...[ROUTES[name](arg)].flat(Infinity).filter(Boolean));
@@ -716,7 +851,9 @@ async function boot() {
     tg.BackButton.onClick(() => {
       const { name } = route();
       const found = name === "node" && findNode(Number(route().arg));
-      location.hash = found && found.path.length ? `node/${found.path[found.path.length - 1].id}` : (PARENT[name] || "home");
+      const { arg } = route();
+      location.hash = found && found.path.length ? `node/${found.path[found.path.length - 1].id}`
+        : name === "guide" && arg ? "guide" : (PARENT[name] || "home");
     });
   }
   view.replaceChildren(...skeleton(4));

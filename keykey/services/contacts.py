@@ -160,6 +160,43 @@ class ContactsService:
             sorted(await self.tags(user_id)), await self._notes(user_id), self._icons(), self.prefs.cache_days,
         )
 
+    async def profile(self, user_id: int) -> dict:
+        """Card and «.инфо» as data for the Mini App (same sources and rules as card_text / info_text)."""
+        c = await self.db.fetchone("SELECT * FROM contacts WHERE user_id = ?", (user_id,))
+        contact = dict(c) if c else {"user_id": user_id}
+        tz = self.prefs.zone
+        counts = await self.db.fetchone(
+            "SELECT COUNT(*) AS total, MAX(date) AS last, SUM(is_outgoing = 0) AS theirs, "
+            "SUM(is_outgoing = 1 AND via_bot = 0 AND deleted_by_bot = 0) AS mine, "
+            "SUM(is_outgoing = 0 AND deleted_at IS NOT NULL AND deleted_by_bot = 0) AS deleted, "
+            "SUM(is_outgoing = 0 AND edited_at IS NOT NULL) AS edited FROM messages WHERE chat_id = ?", (user_id,))
+        hours = [0] * 24
+        for r in await self.db.fetchall("SELECT date FROM messages WHERE chat_id = ? AND is_outgoing = 0", (user_id,)):
+            hours[datetime.fromtimestamp(r["date"], tz).hour] += 1
+        history = await self.db.fetchall(
+            "SELECT first_name, last_name, username, seen_at FROM contact_history WHERE user_id = ? "
+            "ORDER BY id DESC LIMIT ?", (user_id, HISTORY_SHOWN))
+        notes = await self.db.fetchall(
+            "SELECT id, text, created_at FROM notes WHERE user_id = ? ORDER BY created_at DESC, id DESC", (user_id,))
+        purged = await self.db.fetchval(
+            "SELECT COUNT(*) FROM bot_deleted WHERE chat_id = ? AND reason = 'mute'", (user_id,), 0)
+        premium = contact.get("is_premium")
+        return {
+            "id": user_id, "name": full_name(contact.get("first_name"), contact.get("last_name")) or str(user_id),
+            "username": contact.get("username"), "phone": contact.get("phone"),
+            "premium": None if premium is None else bool(premium), "language": contact.get("language_code"),
+            "first_seen": fmt_ts(contact.get("first_seen"), tz) if contact.get("first_seen") else None,
+            "archive": {k: int(counts[k] or 0) for k in ("total", "theirs", "mine", "deleted", "edited")},
+            "last": fmt_ts(counts["last"], tz) if counts["last"] else None, "purged": int(purged),
+            "cache_days": self.prefs.cache_days, "hours": hours,
+            "history": [{"when": fmt_ts(h["seen_at"], tz)[:10], "name": full_name(h["first_name"], h["last_name"]),
+                         "username": h["username"]} for h in history],
+            "notes": [{"id": n["id"], "text": n["text"], "when": fmt_ts(n["created_at"], tz)} for n in notes],
+        }
+
+    async def delete_note(self, user_id: int, note_id: int) -> bool:
+        return await self.db.execute("DELETE FROM notes WHERE id = ? AND user_id = ?", (note_id, user_id)) > 0
+
     @staticmethod
     def display(c: Contact) -> str:
         return full_name(c.first_name, c.last_name) + (f" @{c.username}" if c.username else "")

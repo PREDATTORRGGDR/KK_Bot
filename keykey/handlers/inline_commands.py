@@ -15,7 +15,7 @@ from aiogram.types import InlineKeyboardMarkup, Message
 
 from keykey import texts as T
 from keykey.container import Services
-from keykey.handlers import screens as S
+from keykey import keyboards as K
 from keykey.services.connections import ConnectionInfo
 from keykey.services.contacts import normalize_tag
 from keykey.services.fun import SPAM_DELAY_MAX, TYPE_MAX, TYPING_MAX, VANISH_MAX, VANISH_MIN
@@ -23,7 +23,7 @@ from keykey.services.media import ONE_TIME_KINDS, extract_media, is_one_time, me
 from keykey.services.reminders import MAX_REMINDERS, parse_when
 from keykey.services.templates import Template, normalize_name
 from keykey.tags import TAG_REGISTRY
-from keykey.utils import fmt_ts, notify_owner
+from keykey.utils import esc, fmt_ts, notify_owner
 
 logger = logging.getLogger("keykey.inline")
 
@@ -144,11 +144,13 @@ async def _untag(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -
 
 
 async def _card(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> Reply:
-    return await S.card(svc, chat_id)
+    name = (await svc.contacts.get(chat_id)).name
+    return T.open_in_app(f"🪪 Карточка · {esc(name)}"), K.app(f"contact/{chat_id}")
 
 
 async def _info(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> Reply:
-    return await S.info(svc, chat_id)
+    name = (await svc.contacts.get(chat_id)).name
+    return T.open_in_app(f"ℹ️ Всё о человеке · {esc(name)}"), K.app(f"contact/{chat_id}")
 
 
 async def _reset(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> str:
@@ -160,11 +162,11 @@ async def _share(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -
 
 
 async def _templates(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> Reply:
-    return await S.templates(svc)
+    return T.open_in_app("📝 Заготовки"), K.app("templates")
 
 
 async def _guide(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> Reply:
-    return await S.guide()
+    return T.open_in_app("📖 Гайд"), K.app("guide")
 
 
 _PAUSE_RE = re.compile(r"^(\d+(?:[.,]\d+)?)\s*(?:с|сек|s|sec)\s+(.+)$", re.S | re.I)
@@ -327,11 +329,11 @@ async def _love(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) ->
 
 
 async def _reminders(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> Reply:
-    return await S.reminders(svc)
+    return T.open_in_app("⏰ Напоминания"), K.app("reminders")
 
 
 async def _short_guide(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> Reply:
-    return await S.short_guide()
+    return T.open_in_app("📋 Все команды в чате"), K.app("guide/chat_all")
 
 
 async def _dice(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> str:

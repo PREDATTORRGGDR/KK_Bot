@@ -25,6 +25,17 @@ async def _save(svc: Services, message: Message, connection_id: str) -> None:
         logger.exception("Archive save failed for %s/%s", message.chat.id, message.message_id)
 
 
+def gift_alert(message: Message, who: str) -> str:
+    """«🎁 Алекс дарит тебе подарок 🧸 за 50 ⭐». Regular gifts have no name, only their sticker's emoji."""
+    if message.unique_gift:
+        info = message.unique_gift
+        g = info.gift
+        return T.gift(who, f"{g.base_name} #{g.number}", None, None, info.text, True)
+    info = message.gift
+    emoji = (info.gift.sticker.emoji if info.gift.sticker else None) or "🎁"
+    return T.gift(who, emoji, info.gift.star_count, info.convert_star_count, info.text, False)
+
+
 def get_router(config: Config) -> Router:
     router = Router(name="business")
 
@@ -68,6 +79,11 @@ def get_router(config: Config) -> Router:
             return
 
         tags = await svc.contacts.tags(message.chat.id)
+        if message.gift or message.unique_gift:  # a service message: alert, never autoreply or delete it
+            if svc.prefs.flag("notify_gifts") and not has_flag(tags, "silent"):
+                await notify_owner(svc.bot, config, gift_alert(message, await svc.archive.contact_link(message.chat.id)))
+            return
+
         if has_flag(tags, "purge"):
             if not await svc.archive.purge(message, conn):
                 who = T.person(message.chat.first_name, message.chat.last_name, message.chat.username)

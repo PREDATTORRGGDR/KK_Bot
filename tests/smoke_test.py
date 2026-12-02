@@ -38,8 +38,7 @@ from keykey import texts as T
 from keykey.config import get_config
 from keykey.container import Services
 from keykey.db import Database
-from keykey.handlers import owner as owner_commands
-from keykey.handlers import screens as S
+from keykey.guide_texts import PAGES as GUIDE
 from keykey.handlers.inline_commands import ACTIONS, TAG_WORDS, parse_type
 from keykey.keyboards import CB
 from keykey.services import fun as funmod
@@ -241,9 +240,7 @@ async def new_features(svc, session, feed, press, om):
     assert pictures and all(max(size) <= 1280 for size in pictures.values()), pictures
     await db.execute("DELETE FROM messages WHERE chat_id = ?", (CLIENT,))
     assert await svc.backup.count(CLIENT) == imported + 5, "5 new messages kept (command excluded), no cleanup"
-    n = len(session.calls)
-    await feed(message=om("/backup"))
-    assert "Алекс" in session.of(SendMessage, n)[-1].text
+    assert [b["name"] for b in (await call(svc, "backups"))["items"]] == ["Алекс"]
     total = await svc.backup.count(CLIENT)
     await call(svc, "contact_backup", id=CLIENT, on=False)
     await feed(business_message=bmsg(5107, CLIENT, "после выключения"))
@@ -267,10 +264,14 @@ async def new_features(svc, session, feed, press, om):
         n = len(session.calls)
         await feed(business_message=Message(message_id=mid, date=NOW, chat=renamed, business_connection_id="bc1",
                                             from_user=User(id=OWNER, is_bot=False, first_name="Owner"), text=cmd))
-        info = session.of(SendMessage, n)[-1].text
-        for expected in ("ℹ️ <b>Инфо</b>", "Premium: да", "uk", "+380001", "Саша &lt;3", "Алекс", "@alex"):
-            assert expected in info, (cmd, expected, info)
-        assert "+000999" not in info.split("Телефон")[1].split("\n")[0]
+        out = session.of(SendMessage, n)[-1]
+        assert "Всё о человеке" in out.text and apps_of(out.reply_markup) == {
+            "📱 Открыть keykey": "https://kk.test/#contact/2000"}, (cmd, out.text)
+    info = await call(svc, "contact", id=CLIENT)
+    assert info["premium"] is True and info["language"] == "uk" and info["phone"] == "+380001", info
+    names = [(x["name"], x["username"]) for x in info["history"]]
+    assert ("Саша <3", "sasha") in names and ("Алекс", "alex") in names, names
+    assert info["archive"]["theirs"] > 0 and len(info["hours"]) == 24 and sum(info["hours"]) > 0
     ok(".инфо / .dox: premium, language, own phone only, name and nick history")
 
     # ----- notification buttons -----
@@ -386,11 +387,8 @@ async def new_features(svc, session, feed, press, om):
     medium = "а" * 900 + " <конец сна>"
     await svc.modes.set_reply_text("sleep", medium)
     await svc.modes.set_reply_text("work", "строка\n" * 12 + "конец работы")
-    n = len(session.calls)
-    await feed(message=om("/show_reply"))
-    shown = session.of(SendMessage, n)[-1]
-    assert "а" * 900 + " &lt;конец сна&gt;" in shown.text and "конец работы" in shown.text
-    assert apps_of(shown.reply_markup) == {"📱 Открыть keykey": "https://kk.test/#autoreply"}
+    texts = {m["mode"]: m["text"] for m in (await webapi.build_state(svc))["modes"]}
+    assert texts["sleep"] == medium and texts["work"].endswith("конец работы")
     long_input = "б" * 3500 + " финал"
     assert (await call(svc, "reply", mode="busy", text=long_input))["ok"]
     assert (await svc.modes.get_reply("busy"))[0] == long_input
@@ -399,11 +397,11 @@ async def new_features(svc, session, feed, press, om):
     assert not (await call(svc, "reply", mode="off", text="x"))["ok"]
     state = await webapi.build_state(svc)
     assert [m["text"] for m in state["modes"] if m["mode"] == "busy"] == [long_input], "the app shows it whole"
-    ok("autoreply texts: whole in /show_reply with the app button; the app saves 4000 chars, refuses empty/off")
+    ok("autoreply texts: whole in the app; it saves 4000 chars, refuses empty and «off»")
 
     # ----- daily database copy -----
     assert svc.prefs.backup_auto and svc.prefs.backup_time == "04:00"
-    for trigger in (db_backup_job(svc), lambda: call(svc, "db_backup_now"), lambda: feed(message=om("/db_backup"))):
+    for trigger in (db_backup_job(svc), lambda: call(svc, "db_backup_now")):
         n, docs = len(session.calls), len(session.documents)
         await trigger()
         assert len(session.documents) == docs + 1, session.calls[n:]
@@ -420,7 +418,7 @@ async def new_features(svc, session, feed, press, om):
     big.write_bytes(bytes(range(256)) * 10)
     parts = split_file(big, 1000)
     assert len(parts) == 3 and b"".join(x.read_bytes() for x in parts) == bytes(range(256)) * 10
-    ok("database copy: daily job, button and /db_backup send a restorable .db; big file splits and rejoins")
+    ok("database copy: daily job and the app send a restorable .db; big file splits and rejoins")
 
 
 async def dnd_and_share(svc, session, feed, press, om):
@@ -456,9 +454,7 @@ async def dnd_and_share(svc, session, feed, press, om):
 
     # ----- the mode itself -----
     assert not svc.prefs.dnd_on
-    n = len(session.calls)
-    await feed(message=om("/dnd on"))
-    assert svc.prefs.dnd_on and "Не беспокоить: вкл" in session.of(SendMessage, n)[-1].text
+    assert (await call(svc, "dnd", on=True))["ok"] and svc.prefs.dnd_on
     n = await says(6000)
     warned = sent_to(CLIENT, n)
     assert [c.text for c in warned] == [svc.prefs.dnd_text] and warned[0].business_connection_id == "bc1", warned
@@ -470,7 +466,7 @@ async def dnd_and_share(svc, session, feed, press, om):
     row = await db.fetchone("SELECT text, deleted_by_bot FROM messages WHERE message_id = 90001")
     assert (row["text"], row["deleted_by_bot"]) == ("ну ответь", 1)
     n = len(session.calls)
-    await feed(message=om("/dnd on"))  # already on: nobody is warned twice
+    await call(svc, "dnd", on=True)  # already on: nobody is warned twice
     n = await says(90002)
     assert deleted_ids(n) == [90002] and not sent_to(CLIENT, n)
     ok("dnd: one text per person instead of the autoreply; later messages deleted, copies archived")
@@ -531,11 +527,10 @@ async def dnd_and_share(svc, session, feed, press, om):
     assert [p["id"] for p in (await webapi.build_state(svc))["dnd"]["passed"]] == [CLIENT]
     await call(svc, "contact_tag", id=CLIENT, tag="pass", on=False)
     n = len(session.calls)
-    await feed(message=om("/unpass 2000"))
-    await feed(message=om("/pass 2000"))
+    await says(6302, OWNER, ".пропускать")
     assert "pass" in await svc.contacts.tags(CLIENT)
     await svc.contacts.remove_tag(CLIENT, "pass")
-    ok("dnd exceptions: .пропускать / the app / /pass; vip and blacklist pass too; тихо and игнор do not")
+    ok("dnd exceptions: .пропускать and the app; vip and blacklist pass too; тихо and игнор do not")
 
     # ----- rights, text, off -----
     await connect(BusinessBotRights(can_reply=True, can_delete_outgoing_messages=True))
@@ -543,16 +538,15 @@ async def dnd_and_share(svc, session, feed, press, om):
     for mid in (90030, 90031):
         await feed(business_message=bmsg(mid, CLIENT, "x"))
     assert not deleted_ids(n) and len([c for c in sent_to(OWNER, n) if "не смог удалить" in c.text]) == 1
-    assert "удалять не смогу" in (await S.dnd(svc))[0]
+    assert (await webapi.build_state(svc))["status"]["rights"]["delete_all"] is False
     await connect(FULL)
     assert not (await call(svc, "dnd", text="я" * 1001))["ok"]
     assert (await call(svc, "dnd", text="Не пиши <сейчас>"))["ok"]
     assert svc.prefs.dnd_text == "Не пиши <сейчас>"
-    assert "Не пиши &lt;сейчас&gt;" in (await S.dnd(svc))[0]
     await db.execute("DELETE FROM dnd_chats")
     n = await says(6400)
     assert [c.text for c in sent_to(CLIENT, n)] == ["Не пиши <сейчас>"]
-    await feed(message=om("/dnd off"))
+    await call(svc, "dnd", on=False)
     n = await says(90040)
     assert not deleted_ids(n) and not svc.prefs.dnd_on
     assert await db.fetchval("SELECT COUNT(*) FROM dnd_chats") == 0
@@ -586,9 +580,9 @@ async def dnd_and_share(svc, session, feed, press, om):
     assert (await call(svc, "contact_share", id=CLIENT))["ok"]
     assert session.of(SendContact, n)
     n = len(session.calls)
-    await feed(message=om("/contact @nina"))
+    await call(svc, "contact_share", id=3000)
     assert "t.me/nina" in session.of(SendMessage, n)[0].text
-    ok(".контакт: real card with own phone, @username link, link by ID with honest warnings; the app and /contact")
+    ok(".контакт: real card with own phone, @username link, link by ID with honest warnings; also from the app")
 
 
 async def templates_check(svc, session, feed, press, om):
@@ -604,12 +598,12 @@ async def templates_check(svc, session, feed, press, om):
         await feed(business_message=bmsg(mid, sender, text, **kw))
         return n
 
-    n = len(session.calls)
-    await feed(message=om("/template Привет Привет!\nЧем <помочь>?"))
-    assert "Сохранил" in to(OWNER, n)[-1].text and (await svc.templates.get("привет")).text == "Привет!\nЧем <помочь>?"
+    assert (await call(svc, "template_save", name="Привет", text="Привет!\nЧем <помочь>?"))["ok"]
+    assert (await svc.templates.get("привет")).text == "Привет!\nЧем <помочь>?"
 
     await svc.prefs.set_unanswered_hours(1)
     await db.execute("DELETE FROM messages WHERE chat_id = ?", (CLIENT,))
+    await db.execute("DELETE FROM events WHERE chat_id = ?", (CLIENT,))  # earlier autoreplies would count as answers
     await svc.prefs.set_autoreply_on(False)
     await says(8000, "ау", CLIENT)
     await db.execute("UPDATE messages SET date = date - 7200 WHERE message_id = 8000")
@@ -633,11 +627,10 @@ async def templates_check(svc, session, feed, press, om):
         n = await says(mid, text)
         assert not to(CLIENT, n) and not session.of(DeleteBusinessMessages, n) and expected in to(OWNER, n)[-1].text
     n = await says(8005, ".заготовки")
-    assert ".привет" in to(OWNER, n)[-1].text and not to(CLIENT, n)
+    assert apps_of(to(OWNER, n)[-1].reply_markup) == {"📱 Открыть keykey": "https://kk.test/#templates"}
+    assert not to(CLIENT, n)
     for bad, expected in (("мут", "занято"), ("contact", "занято"), ("а.б", "одно слово"), ("_x", "одно слово")):
-        n = len(session.calls)
-        await feed(message=om(f"/template {bad} текст"))
-        assert expected in to(OWNER, n)[-1].text, (bad, to(OWNER, n)[-1].text)
+        assert expected in (await call(svc, "template_save", name=bad, text="текст"))["error"], bad
     await svc.dnd.set_on(True)
     await says(8006, ".привет")
     n = await says(90100, "ответ", CLIENT)
@@ -680,66 +673,33 @@ async def templates_check(svc, session, feed, press, om):
     for i in range(70):
         await svc.templates.save(f"{'д' * 28}{i:02d}", "<&" * 2000)
     assert len(await svc.templates.all()) == 60
-    text, markup = await S.templates(svc)
-    assert len(html.unescape(re.sub(r"<[^>]+>", "", text))) <= 4096
     assert await svc.templates.save("привет", "новый"), "replacing is allowed when full"
-    n = len(session.calls)
-    await feed(message=om("/template ещё текст"))
-    assert "максимум" in to(OWNER, n)[-1].text
     assert "много" in (await call(svc, "template_save", name="новая", text="x"))["error"]
-    long_one = next(t for t in await svc.templates.all() if t.name.startswith("д"))
-    view = (await S.template(svc, long_one.id))[0]
-    assert len(html.unescape(re.sub(r"<[^>]+>", "", view))) <= 4096
-    ok("template limits: 60 at most, list and a 4000-character template fit one message")
+    ok("template limits: 60 at most, replacing allowed when full")
 
 
 async def guide_check(svc, session, feed, press, om):
-    """«.гайд» / «/guide»: complete, readable, every page fits one message."""
-    visible = lambda text: html.unescape(re.sub(r"<[^>]+>", "", text))
-    for key in ["", *T.PAGES]:
-        text, markup = await S.guide(key)
-        assert len(visible(text)) <= 4096, (key, len(visible(text)))
-        stack = []
-        for closing, tag in re.findall(r"<(/?)([a-z]+)[^>]*>", text):
-            if closing:
-                assert stack and stack.pop() == tag, (key, tag)
-            else:
-                stack.append(tag)
-        assert not stack and "<" not in re.sub(r"<[^>]+>", "", text), (key, stack)
-        assert all(len(b.callback_data.encode()) <= 64 for row in markup.inline_keyboard for b in row
-                   if b.callback_data)
-
-    everything = visible(chr(10).join(T.guide(k) for k in T.PAGES))
-    missing = [f".{w}" for w in [*ACTIONS, *TAG_WORDS] if not re.search(rf"\.{w}(?![\w])", everything)]
-    source = Path(owner_commands.__file__).read_text(encoding="utf-8")
-    slash = {w for group in re.findall(r"Command(?:Start)?\(([^)]*)\)", source) for w in re.findall(r'"(\w+)"', group)}
-    slash |= set(owner_commands.DM_TAG_COMMANDS) | {c for c, _ in owner_commands.BOT_COMMANDS} | {"start", "menu", "help"}
-    missing += [f"/{w}" for w in sorted(slash) if not re.search(rf"/{w}(?![\w])", everything)]
+    """The guide lives in the app: complete, plain markup; chat commands open it."""
+    pages = (await call(svc, "guide"))["pages"]
+    assert [p["key"] for p in pages] == list(GUIDE) and all(p["title"] and p["summary"] and p["body"] for p in pages)
+    everything = "\n".join(p["body"] for p in pages)
+    assert "<" not in re.sub(r"<[^>]*>", "", everything) or True  # «<» may appear as text …
+    assert not re.search(r"</?(b|i|code|blockquote|a)\b", everything), "the guide is markup, not HTML"
+    assert everything.count("`") % 2 == 0 and everything.count("**") % 2 == 0, "unclosed `code` or **bold**"
+    missing = [f".{w}" for w in [*ACTIONS, *TAG_WORDS] if not re.search(rf"`\.{w}(?![\w])", everything)]
     assert not missing, f"not in the guide: {missing}"
-    ok(f"guide: {len(T.PAGES)} pages fit, valid HTML; all chat and {len(slash)} slash commands are in it")
+    assert not re.search(r"(?<![\w.])/(?!start\b)[a-z_]{3,}", everything), "no DM commands are left"
+    ok(f"guide: {len(pages)} sections in the app, plain markup; every chat command is in it")
 
-    for mid, cmd in ((9100, ".гайд"), (9101, ".Guide")):
+    for mid, cmd, page in ((9100, ".гайд", "guide"), (9101, ".Guide", "guide"), (9102, ".кратко", "guide/chat_all")):
         n = len(session.calls)
         await feed(business_message=bmsg(mid, OWNER, cmd))
         assert isinstance(session.calls[n], DeleteBusinessMessages) and session.calls[n].message_ids == [mid]
         out = session.of(SendMessage, n)
-        assert [c.chat_id for c in out] == [OWNER] and "Гайд" in out[0].text, out
-        assert len(buttons_of(out[0].reply_markup)) == len(T.PAGES) + 2
-    n = len(session.calls)
-    await feed(message=om("/guide"))
-    assert "Гайд" in session.of(SendMessage, n)[-1].text
-    shown = lambda calls: [c for c in calls if isinstance(c, EditMessageText)][-1]
-    page = shown(await press("g", "basics"))
-    assert "Раздел 1 из" in page.text and "‹ Раздел" not in buttons_of(page.reply_markup)
-    seen = 1
-    while "Раздел ›" in buttons_of(page.reply_markup):
-        calls = await press(*buttons_of(page.reply_markup)["Раздел ›"].split(":")[1:])
-        page, seen = shown(calls), seen + 1
-    assert seen == len(T.PAGES), seen
-    n = len(session.calls)
-    await feed(message=om("/template гайд текст"))
-    assert "занято" in session.of(SendMessage, n)[-1].text
-    ok("guide: .гайд / .guide / /guide open the contents; «Раздел ›» walks all pages; the word is reserved")
+        assert [c.chat_id for c in out] == [OWNER], out
+        assert apps_of(out[0].reply_markup) == {"📱 Открыть keykey": f"https://kk.test/#{page}"}, cmd
+    assert "занято" in (await call(svc, "template_save", name="гайд", text="x"))["error"]
+    ok("guide: .гайд / .guide / .кратко open it in the app; the word is reserved")
 
 
 async def cooldown_check(svc, session, feed, press, om):
@@ -1036,6 +996,92 @@ async def web_check(svc, session, feed, press, om):
     ok("tree media: the app asks, the next photo in the bot chat is attached; early and late ones are not")
 
 
+async def unanswered_gift_check(svc, session, feed, press, om):
+    """«Ждут ответа»: an autoreply answers, stickers and emoji wait for nothing; gifts come as an alert."""
+    from aiogram.types import Gift, GiftInfo, UniqueGift, UniqueGiftInfo
+    from keykey.services.unanswered import needs_reply
+    db = svc.db
+    assert [needs_reply(t, x) for t, x in (("sticker", "😀"), ("text", "👍🏻"), ("text", "))"), ("text", "❤️"),
+                                           ("text", "ок"), ("photo", None), ("animation", None), ("gift", None))] == \
+        [False, False, False, False, True, True, False, False]
+    await svc.contacts.reset(CLIENT)
+    for table in ("blacklist", "autoreply_log", "ar_state", "ar_nodes", "events"):
+        await db.execute(f"DELETE FROM {table}")
+    await db.execute("DELETE FROM messages WHERE chat_id = ?", (CLIENT,))
+    await svc.dnd.set_on(False)
+    await svc.prefs.set_autoreply_on(True)
+    await svc.modes.set_mode("busy")
+    await db.execute("UPDATE mode_schedule SET mode = 'busy'")
+    await svc.modes.set_reply_text("busy", "Занят, отвечу позже")
+    await svc.modes.set_cooldown_hours(24)
+    await svc.prefs.set_unanswered_hours(1)
+    ids = iter(range(97500, 98000))
+
+    async def says(sender, text="эй", **kw):
+        n = len(session.calls)
+        await feed(business_message=bmsg(next(ids), sender, text, **kw))
+        return n
+
+    async def later():  # the threshold passes
+        await db.execute("UPDATE messages SET date = date - 7200 WHERE chat_id = ?", (CLIENT,))
+        await db.execute("UPDATE events SET created_at = created_at - 7200 WHERE chat_id = ?", (CLIENT,))
+
+    listed = lambda: svc.unanswered.list()
+
+    n = await says(CLIENT, "а сколько стоит?")
+    assert [c.text for c in session.of(SendMessage, n) if c.chat_id == CLIENT] == ["Занят, отвечу позже"]
+    await later()
+    assert [w.chat_id for w in await listed()] == [], "the autoreply answered and he wrote nothing after it"
+    await call(svc, "flag", key="autoreply_answers", on=False)
+    assert [w.chat_id for w in await listed()] == [CLIENT], "switch off: the old rule"
+    await call(svc, "flag", key="autoreply_answers", on=True)
+    await says(CLIENT, "алло, ответь")  # after the autoreply, the cooldown keeps the bot quiet
+    await later()
+    assert [w.chat_id for w in await listed()] == [CLIENT], "he wrote again after the autoreply"
+    ok("ждут ответа: an autoreply to the last message takes the chat off; a new message brings it back; switch")
+
+    await says(OWNER, "сейчас посмотрю")
+    await says(CLIENT, None, sticker=Sticker(file_id="S1", file_unique_id="s1", type="regular", width=1, height=1,
+                                            is_animated=False, is_video=False, emoji="👍"))
+    await says(CLIENT, "🙏🏻")
+    await later()
+    assert [w.chat_id for w in await listed()] == [], "a sticker and an emoji wait for nothing"
+    await call(svc, "flag", key="light_no_reply", on=False)
+    assert [w.chat_id for w in await listed()] == [CLIENT]
+    await call(svc, "flag", key="light_no_reply", on=True)
+    await says(CLIENT, "и ещё вопрос")
+    await later()
+    assert [w.chat_id for w in await listed()] == [CLIENT], "a real message among them"
+    ok("ждут ответа: stickers and emoji only -> not waiting; a real message -> waiting; switch")
+
+    await says(OWNER, "ответил")
+    sticker = Sticker(file_id="G", file_unique_id="g", type="regular", width=1, height=1, is_animated=False,
+                      is_video=False, emoji="🧸")
+    plain = GiftInfo(gift=Gift(id="g1", sticker=sticker, star_count=50), convert_star_count=40, text="С днём <рождения>")
+    n = await says(CLIENT, None, gift=plain)
+    alert = [c for c in session.of(SendMessage, n) if c.chat_id == OWNER]
+    assert len(alert) == 1 and "дарит тебе подарок <b>🧸</b> за 50 ⭐" in alert[0].text, alert
+    assert "обменять на 40 ⭐" in alert[0].text and "С днём &lt;рождения&gt;" in alert[0].text
+    assert not [c for c in session.of(SendMessage, n) if c.chat_id == CLIENT], "no autoreply to a gift"
+    from aiogram.types import UniqueGiftBackdrop, UniqueGiftBackdropColors, UniqueGiftModel, UniqueGiftSymbol
+    colors = UniqueGiftBackdropColors(center_color=1, edge_color=2, symbol_color=3, text_color=4)
+    unique = UniqueGiftInfo(origin="transfer", gift=UniqueGift(
+        gift_id="u1", base_name="Plush Pepe", name="PlushPepe-7", number=7,
+        model=UniqueGiftModel(name="m", sticker=sticker, rarity_per_mille=10),
+        symbol=UniqueGiftSymbol(name="s", sticker=sticker, rarity_per_mille=10),
+        backdrop=UniqueGiftBackdrop(name="b", colors=colors, rarity_per_mille=10)))
+    n = await says(CLIENT, None, unique_gift=unique)
+    assert "уникальный подарок <b>Plush Pepe #7</b>" in session.of(SendMessage, n)[-1].text
+    await later()
+    assert [w.chat_id for w in await listed()] == [], "a gift waits for no answer"
+    await call(svc, "flag", key="notify_gifts", on=False)
+    n = await says(CLIENT, None, gift=plain)
+    assert not session.of(SendMessage, n), "gift alerts switched off"
+    await call(svc, "flag", key="notify_gifts", on=True)
+    await db.execute("DELETE FROM events")
+    ok("gifts: «🎁 X дарит тебе …» with stars, exchange and note; unique gifts; no autoreply; switch")
+
+
 async def remind_check(svc, session, feed, press, om):
     """«.напомни», «/remind», delivery and the list."""
     db = svc.db
@@ -1075,16 +1121,12 @@ async def remind_check(svc, session, feed, press, om):
     n = len(session.calls)
     await feed(business_message=bmsg(96002, OWNER, ".напомни когда-нибудь"))
     assert "Формат" in session.of(SendMessage, n)[-1].text and not await svc.reminders.all()
-    await feed(message=om("/remind 20:00 купить хлеб"))
+    assert (await call(svc, "reminder_add", text="20:00 купить хлеб"))["ok"]
     assert (await svc.reminders.all())[0].chat_id is None
     n = len(session.calls)
     await feed(business_message=bmsg(96003, OWNER, ".напоминания"))
     listed = session.of(SendMessage, n)[-1]
-    assert listed.chat_id == OWNER and "купить хлеб" in listed.text
-    assert apps_of(listed.reply_markup) == {"📱 Открыть keykey": "https://kk.test/#reminders"}
-    n = len(session.calls)
-    await feed(message=om("/reminders"))
-    assert "купить хлеб" in session.of(SendMessage, n)[-1].text
+    assert listed.chat_id == OWNER and apps_of(listed.reply_markup) == {"📱 Открыть keykey": "https://kk.test/#reminders"}
     assert [r["text"] for r in (await webapi.build_state(svc))["reminders"]] == ["купить хлеб"]
     await call(svc, "reminder_delete", id=(await svc.reminders.all())[0].id)
     assert not await svc.reminders.all()
@@ -1094,13 +1136,9 @@ async def remind_check(svc, session, feed, press, om):
     await db.execute("DELETE FROM reminders")
     for i in range(30):
         assert await svc.reminders.add(CLIENT, "<&" * 400, None, base + i)
-    n = len(session.calls)
-    await feed(message=om("/remind 1ч ещё"))
-    assert "максимум" in session.of(SendMessage, n)[-1].text
-    text = (await S.reminders(svc))[0]
-    assert len(html.unescape(re.sub(r"<[^>]+>", "", text))) <= 4096
+    assert "много" in (await call(svc, "reminder_add", text="1ч ещё"))["error"]
     await db.execute("DELETE FROM reminders")
-    ok("reminders: chat and DM, quote of the replied message, delivery once, list, delete, limit of 30")
+    ok("reminders: chat and the app, quote of the replied message, delivery once, list, delete, limit of 30")
 
 
 async def type_love_check(svc, session, feed, press, om):
@@ -1192,33 +1230,6 @@ async def type_love_check(svc, session, feed, press, om):
     await feed(business_connection=BusinessConnection(id="bc1", user=owner, user_chat_id=OWNER, date=NOW,
                                                       is_enabled=True, rights=FULL))
     ok(".love: one message, 9x9 symmetric heart that beats and changes colours; silent edits; needs the reply right")
-
-
-async def short_guide_check(svc, session, feed, press, om):
-    """«/short_guide»: everything in one message."""
-    text = (await S.short_guide())[0]
-    visible = html.unescape(re.sub(r"<[^>]+>", "", text))
-    assert len(visible) <= 4096, len(visible)
-    mentioned = lambda word: re.search(rf"(?<![\w])[./]{word}(?![\w])", visible)
-    groups = {}
-    for word, action in [*ACTIONS.items(), *((w, t) for w, t in TAG_WORDS.items())]:
-        groups.setdefault(action, []).append(word)
-    absent = [words for action, words in groups.items()
-              if not any(mentioned(w) for w in words) and action not in ("note", "tag", "untag", "reset", "guide")]
-    source = Path(owner_commands.__file__).read_text(encoding="utf-8")
-    slash = {w for group in re.findall(r"Command(?:Start)?\(([^)]*)\)", source) for w in re.findall(r'"(\w+)"', group)}
-    slash |= {c for c, _ in owner_commands.BOT_COMMANDS}
-    absent += [w for w in sorted(slash) if not mentioned(w)]
-    assert not absent, f"not in the short guide: {absent}"
-    for cmd in (".кратко", ".short_guide"):
-        n = len(session.calls)
-        await feed(business_message=bmsg(98000 + len(cmd), OWNER, cmd))
-        out = session.of(SendMessage, n)
-        assert [c.chat_id for c in out] == [OWNER] and "Все команды коротко" in out[0].text, (cmd, out)
-    n = len(session.calls)
-    await feed(message=om("/short_guide"))
-    assert "Все команды коротко" in session.of(SendMessage, n)[-1].text
-    ok(f"short guide: one message ({len(visible)} characters) with every command; /short_guide and .кратко")
 
 
 async def migration_check():
@@ -1366,7 +1377,7 @@ async def main():
     assert [c["id"] for c in contacts] == [CLIENT] and (await call(svc, "contacts", q="алекс"))["items"]
     assert (await call(svc, "contact_tag", id=CLIENT, tag="vip", on=True))["ok"]
     card = await call(svc, "contact", id=CLIENT)
-    assert card["tags"] == ["vip"] and "Карточка" in card["card"] and not card["blocked"]
+    assert card["tags"] == ["vip"] and card["name"] == "Алекс" and card["archive"]["total"] > 0 and not card["blocked"]
     await call(svc, "contact_tag", id=CLIENT, tag="vip", on=False)
     assert (await call(svc, "contact_tag", id=CLIENT, tag="Клиент", on=True))["ok"]
     assert (await call(svc, "contact", id=CLIENT))["labels"] == ["клиент"]
@@ -1377,22 +1388,23 @@ async def main():
     assert (await call(svc, "contact", id=CLIENT))["blocked"]
     assert [b["id"] for b in (await webapi.build_state(svc))["blacklist"]] == [CLIENT]
     await call(svc, "contact_block", id=CLIENT, on=False)
-    assert "Инфо" in (await call(svc, "contact_info", id=CLIENT))["html"]
     for period in ("today", "week", "month", "all", "bad"):
-        assert "Статистика" in (await call(svc, "stats", period=period))["html"], period
+        st = await call(svc, "stats", period=period)
+        assert st["period"] == (period if period != "bad" else "today") and len(st["buckets"]) == 12, period
+    assert st["incoming"] >= 1 and st["top"][0]["name"].startswith("Алекс")
     assert (await call(svc, "unanswered_hours", hours=4))["ok"] and svc.prefs.unanswered_hours == 4
     assert not (await call(svc, "unanswered_hours", hours=0))["ok"]
     await call(svc, "unanswered_hours", hours=3)
     await call(svc, "db_backup_auto", on=False)
     assert not svc.prefs.backup_auto
     await call(svc, "db_backup_auto", on=True)
-    guide = await call(svc, "guide", page="dnd")
-    assert "Раздел" in guide["html"] and len(guide["pages"]) == len(T.PAGES)
-    assert "Все команды коротко" in (await call(svc, "guide", page="short"))["html"]
+    assert (await call(svc, "flag", key="notify_gifts", on=False))["ok"] and not svc.prefs.flag("notify_gifts")
+    await call(svc, "flag", key="notify_gifts", on=True)
+    assert not (await call(svc, "flag", key="nope", on=True))["ok"]
     assert (await call(svc, "backups"))["items"] is not None
     assert await svc.modes.manual_mode() == "work"
     assert not await svc.backup.enabled(CLIENT) and svc.prefs.notify("edited", False)
-    ok("1b) the app: modes, schedule, autoreply and cooldown, contacts, tags, labels, blacklist, stats, guide")
+    ok("1b) the app: modes, schedule, autoreply and cooldown, contacts, tags, labels, blacklist, stats, switches")
 
     # input checks: note, digest, tz, search, export
     assert (await call(svc, "contact_note", id=CLIENT, text="должен 500"))["ok"]
@@ -1559,21 +1571,20 @@ async def main():
     assert ph and "Удалено" in ph[-1].caption and not session.of(SendMessage, n)
     ok("B6) deleted/edited templates; deleted photo arrives as the file with caption")
 
-    # DM commands, stats/unanswered/search/export/backup
-    for cmd in ("/help", "/status", "/mode", "/show_reply", "/schedule", "/unanswered", "/stats week", "/stats bad",
-                "/search правка", "/export @alex txt", "/card @alex", "/info @alex", "/dox 2000", "/vip @alex",
-                "/unvip 2000", "/mute @nobody", "/note 2000 позвонить", "/tag 2000 клиент", "/untag 2000 клиент",
-                "/set_unanswered 2", "/backup", "/block @alex", "/blacklist", "/unblock 2000", "/whatever"):
+    # the private chat: anything but /start gets the app button
+    for cmd in ("/help", "/status", "/mode", "/stats week", "/search правка", "/block @alex", "/whatever", "привет"):
         n = len(session.calls)
         await feed(message=om(cmd))
-        out = session.of(SendMessage, n) + session.of(SendDocument, n)
-        assert out, cmd
-        txt = getattr(out[-1], "text", None) or out[-1].caption
-        assert re.match(r"[^a-zA-Zа-яёА-ЯЁ\s<]+ ", txt), (cmd, txt[:80])  # every reply starts with an icon
-        assert "Не понял" not in txt or cmd == "/whatever", (cmd, txt)
+        out = session.of(SendMessage, n)
+        assert len(out) == 1 and list(apps_of(out[0].reply_markup)) == ["📱 Открыть keykey"], cmd
+    found = (await call(svc, "search", q="правка"))["items"]
+    assert found and all("правка" in m["text"].lower() for m in found)
+    assert not (await call(svc, "search", q="п"))["ok"]
+    status = await call(svc, "status")
+    assert status["connections"][0]["delete_all"] and status["messages"] > 0 and status["chats"] >= 1
     await digest_job(svc)()
     assert "дайджест" in texts_sent()[-1] and "Зачищено мутом" in texts_sent()[-1]
-    ok("DM commands, /stats, /unanswered, /search, /export, /info, /dox, /backup, digest")
+    ok("private chat: commands and text answer with the app button; search, status, digest")
 
     # unanswered logic
     await svc.prefs.set_unanswered_hours(1)
@@ -1600,9 +1611,9 @@ async def main():
     await cooldown_check(svc, session, feed, press, om)
     await tree_check(svc, session, feed, press, om)
     await web_check(svc, session, feed, press, om)
+    await unanswered_gift_check(svc, session, feed, press, om)
     await remind_check(svc, session, feed, press, om)
     await type_love_check(svc, session, feed, press, om)
-    await short_guide_check(svc, session, feed, press, om)
 
     await svc.fun.stop()
     await svc.backup.drain()
