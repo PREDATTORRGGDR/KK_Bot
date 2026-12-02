@@ -832,13 +832,19 @@ async def tree_check(svc, session, feed, press, om):
     sent = await client("0")
     assert sent[0].text.startswith("Я сплю."), "a digit still works after the answer"
     sent = await client("7")
-    assert "Нет такого варианта" in sent[0].text and "от 1 до 2" in sent[0].text
-    sent = await client("а сколько стоит?")
-    assert "напиши цифру из меню" in sent[0].text
-    assert await client("ну?") == [] and await client("9") == [], "told twice: quiet until a valid digit"
+    assert "Такого варианта нет" in sent[0].text and "от 1 до 2" in sent[0].text
+    assert await client("а сколько стоит?") == [], "plain text after the menu: no answer, the owner reads it"
+    sent = await client("9")
+    assert "Такого варианта нет" in sent[0].text, "silent text does not use up the hints"
+    assert await client("8") == [], "told twice: quiet until a valid digit"
     sent = await client("1")
     assert "Условия за карту:" in sent[0].text
-    ok("tree: wrong digit -> «нет такого варианта», text -> hint; at most twice, then quiet; silent after an answer")
+    await svc.prefs.set_ar_text("ar_nondigit", "Выбери цифру из меню")
+    await client("0")
+    sent = await client("а сколько стоит?")
+    assert sent[0].text == "Выбери цифру из меню", "the owner may turn the text hint on"
+    await svc.prefs.set_ar_text("ar_nondigit", "")
+    ok("tree: wrong digit -> «такого варианта нет» at most twice; plain text -> silence (hint optional); silent after an answer")
 
     await db.execute("UPDATE ar_state SET updated_at = updated_at - 3 * 3600")  # menu timeout passed
     assert await client("1") == [], "after the timeout the cooldown rules again"
@@ -990,9 +996,11 @@ async def web_check(svc, session, feed, press, om):
                        texts={"ar_prompt": "Жми цифру", "ar_invalid": "", "nope": "x"}))["ok"]
     assert svc.prefs.ar_menu_modes == ["sleep"] and svc.prefs.ar_timeout_min == 45
     assert svc.prefs.ar_text("ar_prompt") == "Жми цифру"
-    assert svc.prefs.ar_text("ar_invalid") == svc.prefs.ar_text("ar_invalid") and "{n}" in svc.prefs.ar_text("ar_invalid")
+    assert svc.prefs.ar_text("ar_invalid") == "", "empty = not sent"
     assert not (await call(svc, "menu_settings", timeout_min=0))["ok"]
-    await call(svc, "menu_settings", modes=["work", "sleep", "busy"], timeout_min=120, texts={"ar_prompt": ""})
+    from keykey.prefs import AR_TEXTS
+    await call(svc, "menu_settings", modes=["work", "sleep", "busy"], timeout_min=120,
+               texts={"ar_prompt": AR_TEXTS["ar_prompt"], "ar_invalid": AR_TEXTS["ar_invalid"]})
     ok("tree editor: add, nested, update, move, empty/unknown refused; preview of root, submenu, answer; settings")
 
     # media for an option: «Прикрепить» in the app, then a photo to the bot

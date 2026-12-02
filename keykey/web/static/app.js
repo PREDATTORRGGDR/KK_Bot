@@ -293,7 +293,7 @@ function menuSettings() {
   const timeout = h("input", { type: "number", min: 1, max: 10080, value: m.timeout_min, inputmode: "numeric",
     "aria-label": "Сколько минут помнить, где человек в меню" });
   const fields = { ar_prompt: "Под меню", ar_invalid: "Если цифры нет в меню ({n} — сколько вариантов)",
-    ar_nondigit: "Если прислали не цифру", ar_leaf_hint: "Под ответом" };
+    ar_nondigit: "Если прислали не цифру (пусто - промолчать)", ar_leaf_hint: "Под ответом" };
   const inputs = {};
   return [
     h("h2", {}, "Настройки меню"),
@@ -305,14 +305,14 @@ function menuSettings() {
         MODE[mode].tab)))),
       h("div", { class: "field" }, h("label", {}, "Сколько минут помнить, где человек в меню"), timeout),
       Object.entries(fields).map(([k, label]) => {
-        inputs[k] = h("input", { type: "text", value: m.texts[k], placeholder: m.defaults[k], maxlength: 1000 });
+        inputs[k] = h("input", { type: "text", value: m.texts[k], placeholder: "Пусто: бот это не пишет", maxlength: 1000 });
         return h("div", { class: "field" }, h("label", {}, label), inputs[k]);
       }),
       h("div", { class: "field" }, btn("Сохранить настройки меню", () => act("menu_settings", {
         timeout_min: timeout.value,
         texts: Object.fromEntries(Object.entries(inputs).map(([k, el]) => [k, el.value])),
       }, "Сохранено"), "primary wide"))),
-    h("p", { class: "hint" }, "Неверную цифру или текст бот поправит не больше двух раз, потом ждёт молча. Если ты сам написал в чат, меню там замолкает."),
+    h("p", { class: "hint" }, "На обычный текст бот не отвечает, неправильную цифру поправит не больше двух раз. Пустое поле: бот этого не пишет. Если ты сам написал в чат, меню там замолкает."),
   ];
 }
 

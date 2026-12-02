@@ -155,8 +155,10 @@ class AutoReplyService:
             if misses >= MAX_HINTS:
                 return True  # told twice already, or an answer was just sent: quiet until a valid digit
             key = "ar_nondigit" if choice is None else "ar_invalid"
-            await self._set_state(chat_id, node_id, misses + 1)
-            await self._send(chat_id, conn, self.prefs.ar_text(key).replace("{n}", str(len(options))))
+            hint = self.prefs.ar_text(key).replace("{n}", str(len(options))).strip()
+            if hint:  # an empty hint = stay silent: the owner reads the message himself
+                await self._set_state(chat_id, node_id, misses + 1)
+                await self._send(chat_id, conn, hint)
             return True
 
         if choice == 0:  # «назад»; from the root it shows the root menu again

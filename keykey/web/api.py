@@ -283,7 +283,7 @@ async def a_menu_settings(svc: Services, body: dict) -> dict:
             text = str(value).strip()
             if len(text) > 1000:
                 raise Fail("Слишком длинный текст подсказки")
-            await svc.prefs.set_ar_text(key, text or AR_TEXTS[key])
+            await svc.prefs.set_ar_text(key, text)  # empty = this hint is not sent
     return {}
 
 

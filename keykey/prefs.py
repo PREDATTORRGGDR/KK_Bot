@@ -20,10 +20,11 @@ FLAGS = {
 }
 DND_TEXT = "Я сейчас занят, не беспокой меня. Следующие сообщения будут удаляться."
 # Autoreply menu: texts the owner can change in the Mini App. {n} = how many options there are.
+# An empty text is not sent.
 AR_TEXTS = {
-    "ar_prompt": "Напиши цифру нужного варианта.",
-    "ar_invalid": "Нет такого варианта. Напиши цифру от 1 до {n} (0 - назад).",
-    "ar_nondigit": "Чтобы получить ответ сразу, напиши цифру из меню. Или просто напиши, я отвечу, когда освобожусь.",
+    "ar_prompt": "Ответь цифрой.",
+    "ar_invalid": "Такого варианта нет. Выбери цифру от 1 до {n}, 0 - назад.",
+    "ar_nondigit": "",  # empty = plain text after the menu gets no answer: the person writes to the owner
     "ar_leaf_hint": "Другая цифра - другой вариант, 0 - назад.",
 }
 
