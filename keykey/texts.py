@@ -462,6 +462,10 @@ def note_hint() -> str:
     return err("Нужен текст заметки. Пример: <code>.заметка должен 500</code>")
 
 
+def autoreply_reset_done(name: str) -> str:
+    return ok(f"Автоответчик сброшен · {esc(name)}. Напишет: получит приветствие и меню, как новый")
+
+
 def reset_done(name: str) -> str:
     return ok(f"Сброшено · {name}. Теги, мут и заметки убраны")
 

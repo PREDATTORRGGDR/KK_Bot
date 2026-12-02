@@ -51,6 +51,7 @@ ACTIONS: dict[str, str] = {
     "кратко": "short_guide", "short": "short_guide", "short_guide": "short_guide",
     "исчез": "vanish", "vanish": "vanish",
     "кубик": "dice", "dice": "dice",
+    "автоответ": "autoreply_reset", "ао": "autoreply_reset", "autoreply": "autoreply_reset",
     "монетка": "coin", "coin": "coin",
 }
 TAG_WORDS: dict[str, tuple[str, bool]] = {}
@@ -155,6 +156,11 @@ async def _info(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) ->
 
 async def _reset(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> str:
     return await reset_contact(svc, chat_id)
+
+
+async def _autoreply_reset(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> str:
+    await svc.autoreply.reset(chat_id)
+    return T.autoreply_reset_done((await svc.contacts.get(chat_id)).name)
 
 
 async def _share(svc: Services, conn: ConnectionInfo, chat_id: int, args: str) -> str:
@@ -350,6 +356,7 @@ HANDLERS: dict[str, Handler] = {
     "note": _note, "tag": _tag, "untag": _untag, "card": _card, "info": _info, "reset": _reset, "share": _share,
     "templates": _templates, "guide": _guide, "short_guide": _short_guide, "love": _love, "reminders": _reminders,
     "spam": _spam, "stop": _stop, "typing": _typing, "vanish": _vanish, "dice": _dice, "coin": _coin,
+    "autoreply_reset": _autoreply_reset,
 }
 
 

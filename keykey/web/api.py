@@ -393,6 +393,14 @@ async def a_contact_tag(svc: Services, body: dict) -> dict:
     return {}
 
 
+@action("autoreply_reset")
+async def a_autoreply_reset(svc: Services, body: dict) -> dict:
+    """One chat (id) or everybody (no id): the next message gets the greeting and the menu again."""
+    chat_id = _opt_int(body, "id")
+    await svc.autoreply.reset(chat_id)
+    return {"toast": "Автоответчик сброшен" if chat_id else "Автоответчик сброшен для всех"}
+
+
 @action("contact_note")
 async def a_contact_note(svc: Services, body: dict) -> dict:
     await add_note(svc, _int(body, "id"), _text(body, "text", 2000))

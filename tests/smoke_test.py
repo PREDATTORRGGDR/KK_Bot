@@ -751,6 +751,19 @@ async def cooldown_check(svc, session, feed, press, om):
     assert not await answered()
     ok("autoreply cooldown: 0 answers every message; a new period applies at once")
 
+    assert not await answered(), "inside the period"
+    n = await says(OWNER, ".автоответ")
+    assert isinstance(session.calls[n], DeleteBusinessMessages), "the command leaves the chat"
+    assert "Автоответчик сброшен" in [c for c in session.of(SendMessage, n) if c.chat_id == OWNER][-1].text
+    assert await answered(), "after the reset the next message gets the autoreply"
+    assert not await answered(), "and then the pause again"
+    assert (await call(svc, "autoreply_reset", id=CLIENT))["ok"] and await answered()
+    assert (await call(svc, "autoreply_reset"))["toast"] == "Автоответчик сброшен для всех" and await answered()
+    await says(OWNER, ".ао")
+    await says(OWNER, "напишу сам")
+    assert not await answered(), "the owner's own message starts the pause again"
+    ok("autoreply reset: .автоответ / .ао in the chat, one chat or everybody in the app; then the usual rules")
+
 
 async def tree_check(svc, session, feed, press, om):
     """Autoreply menu: numbered options, submenus of any depth, «0» back, wrong input, owner steps in."""

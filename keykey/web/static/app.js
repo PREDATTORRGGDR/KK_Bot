@@ -325,6 +325,11 @@ function cooldownBlock() {
       h("label", {}, "Не чаще одного приветствия за, часов"),
       h("div", { class: "inline" }, hours, btn("Сохранить", () => act("autoreply", { cooldown_hours: hours.value }, "Сохранено"))))),
     h("p", { class: "hint" }, "0 — отвечать на каждое сообщение. Твоё сообщение в чате запускает отсчёт заново."),
+    h("div", { class: "group", style: "margin-top:12px" }, buttonRow("Сбросить автоответчик для всех", async () => {
+      if (await confirmed("Каждый, кто напишет, получит приветствие и меню заново, даже если уже получал. Сбросить?")) {
+        await act("autoreply_reset", {});
+      }
+    }, "", "Для одного человека: карточка контакта или .автоответ в чате с ним")),
   ];
 }
 
@@ -487,7 +492,9 @@ function contactBody(c) {
     h("div", { class: "group" },
       S.tags.map((t) => switchRow(t.label, t.hint, c.tags.includes(t.tag), (v) => change("contact_tag", { tag: t.tag, on: v }))),
       switchRow("Чёрный список", "Бот никогда не отвечает этому человеку", c.blocked,
-        (v) => change("contact_block", { on: v }))),
+        (v) => change("contact_block", { on: v })),
+      buttonRow("Сбросить автоответчик", () => act("autoreply_reset", { id: c.id }), "",
+        "Напишет снова: получит приветствие и меню, как новый")),
     h("h2", {}, "Свои метки"),
     c.labels.length ? h("div", { class: "chips" }, c.labels.map((l) => h("button", { type: "button", class: "chip", "aria-pressed": "true",
       "aria-label": `Снять метку ${l}`, onclick: () => change("contact_tag", { tag: l, on: false }, "Метка снята") }, `#${l}  ×`))) : null,

@@ -54,6 +54,17 @@ class AutoReplyService:
             )
             await self.db.execute("DELETE FROM ar_state WHERE chat_id = ?", (message.chat.id,))  # the bot steps aside
 
+    async def reset(self, chat_id: int | None = None) -> None:
+        """Forget the greeting and the menu place for one chat (all chats with None): the next message from
+        the person gets the autoreply as from someone new. The owner's own later message starts the pause again."""
+        async with self._lock:
+            if chat_id is None:
+                await self.db.execute("DELETE FROM autoreply_log")
+                await self.db.execute("DELETE FROM ar_state")
+            else:
+                await self.db.execute("DELETE FROM autoreply_log WHERE chat_id = ?", (chat_id,))
+                await self.db.execute("DELETE FROM ar_state WHERE chat_id = ?", (chat_id,))
+
     async def maybe_reply(self, message: Message, conn: ConnectionInfo) -> bool:
         """Send an autoreply if every rule allows it. Returns True if sent."""
         user = message.from_user
