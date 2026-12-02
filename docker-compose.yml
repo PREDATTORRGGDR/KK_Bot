@@ -16,7 +16,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 256M
+          memory: 384M
           cpus: "0.5"
     healthcheck:
       # main loop touches data/heartbeat every minute
